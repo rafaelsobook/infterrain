@@ -1,6 +1,6 @@
 # infterrain
 
-Procedural, infinitely-streaming terrain for [Babylon.js](https://www.babylonjs.com/) — chunked heightmap terrain with triplanar splat-mapped materials (grass/road/rock/snow), soft-shored lakes, a meandering river that changes character every 100 units, strange **biomes** out in the wilds (lava fields with trees of ice, giant cacti under arching thornvines, glowing crystal hollows, groves of trees thinner than your arm that rise out of sight, meadows of low clouds), **special places** (deep wells with plank stairs spiralling out, horned skull-faced crags with a maze inside and a treasure walled away in it, waterfalls with a cave behind the water and a creek running off downhill, a pond pouring its water up into the sky, cloud stairs to a sky island), scattered mountain/volcano/hill landmarks, and billboard/mesh forest scattering. Chunks build and dispose automatically as the camera moves.
+Procedural, infinitely-streaming terrain for [Babylon.js](https://www.babylonjs.com/) — chunked heightmap terrain with triplanar splat-mapped materials (grass/road/rock/snow), soft-shored lakes, a meandering river that changes character every 100 units, strange **biomes** out in the wilds (lava fields with trees of ice, giant cacti under arching thornvines, glowing crystal hollows, groves of trees thinner than your arm that rise out of sight, meadows of low clouds), **special places** (deep wells with plank stairs spiralling out, horned skull-faced crags with a maze inside and a treasure walled away in it, waterfalls with a cave behind the water and a creek running off downhill, a pond pouring its water up into the sky, cloud stairs to a sky island), scattered mountain/volcano/hill landmarks, and real **forests** - woods and groves and glades of oak, birch, pine and spruce, ancient giants in the clearings, undergrowth, light shafts through the canopy, with physics on every trunk near the player (see [Forest](#forest)). Chunks build and dispose automatically as the camera moves.
 
 ## Install
 
@@ -43,8 +43,8 @@ const { chunks, mat } = await createOpenWorld(scene)
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `scene` | `Scene` | — | Your Babylon.js scene. |
-| `treePaths` | `string[3]` | `DEFAULT_TREE_PATHS` | `[healthyTree, deadTreeVariantA, deadTreeVariantB]` glb paths. |
-| `fakeTreePath` | `string` | `DEFAULT_FAKE_TREE_PATH` | Cutout image used for billboard impostor trees. |
+| `treePaths` | `string[3]` | `DEFAULT_TREE_PATHS` | `[healthyTree, deadTreeVariantA, deadTreeVariantB]` glb paths - the healthy one grows as the lone tree in a meadow, the dead ones as snags far out. The forest itself is the module's own trees. Any that fails to load is left out. |
+| `fakeTreePath` | `string` | `DEFAULT_FAKE_TREE_PATH` | Still accepted, no longer drawn - every tree has its own far level of detail now. |
 | `options.showStatsUI` | `boolean` | `false` | Overlay showing chunk/build stats. |
 | `options.verts` | `number` | `17` | Vertices per chunk edge (mesh resolution). |
 | `options.viewRadius` | `number` | `2` | Chunk radius kept built around the camera. |
@@ -59,8 +59,9 @@ const { chunks, mat } = await createOpenWorld(scene)
 | `options.onFeatureBuilt` | `(info) => void` | — | Called as each special place streams in: `{ kind, key, x, y, z, spots }`. |
 | `options.scatterDensity` | `object` | `{}` | Multiplier per growth kind, e.g. `{ crystal: 0.5, cactus: 0 }`; 0 leaves that kind out. Kinds: icewood, obsidian, cactus, thornvine, sandstone, crystal, palestone, skyneedle, glowcap, puffball, cloudlet. |
 | `options.ambience` | `boolean` | `true` | Particles in the air of each biome (embers and snow, glints, fireflies, seed-fluff, blowing sand). |
+| `options.forest` | `object` | `{}` | The forest's own options: `density` (1), `undergrowth`, `ambience`, `lightShafts` (all `true`), `focus` (`() => {x, z}`, whose surroundings get real trees and trunk bodies - default an orbit camera's target). See [Forest](#forest). |
 
-Returns `{ chunks, mat, river, features }` — `chunks` is the live `Map` of currently-built chunk meshes, `mat` is the shared terrain `ShaderMaterial`, `river` and `features` the streaming handles (each with `dispose()`).
+Returns `{ chunks, mat, river, features, forest }` — `chunks` is the live `Map` of currently-built chunk meshes, `mat` is the shared terrain `ShaderMaterial`, `river`, `features` and `forest` the streaming handles (each with `dispose()`; `forest.stats` reports what it is drawing).
 
 ## Individual exports
 
@@ -85,11 +86,21 @@ import {
 - **`createWater(scene, { verts, viewRadius })`** — the lakes at `WATER_LEVEL`: soft-shored patches near the camera, a plane to the horizon (see [Lakes](#lakes)).
 - **`createWorldFeatures(scene, terrainMat, options)`** — biome props, lava and special places, for a custom setup (`createOpenWorld` calls it for you). Same options as `createOpenWorld`'s feature options.
 - **`surfaceHeight(x, z)`** — `terrainHeight`, except over a well's lid, where it is the lid.
-- **`createForest(scene, treePaths, fakeTreePath, verts)`** / **`createOpenWorldGrass(...)`** — vegetation scattering.
+- **`createForest(scene, treePaths, fakeTreePath, verts, options)`** / **`createOpenWorldGrass(...)`** — vegetation. `options` are `options.forest`'s plus `viewRadius`, `physics` and `cameraPassMask`.
+- **Leaf pictures on bushes and trees:** crowns and bushes are plain colour unless given a picture of leaves (a cutout on black works). Trees: `createOpenWorld(..., { treeTexturePath: './images/leaves.jpg' })` or `setTreeTexture(scene, url, opts)`. Bushes: an entry `{ bushTexturePath: './images/leaves.jpg' }` in `createOpenWorldGrass`'s types (or `createOpenWorld`'s `bushTexturePath`, or `setBushTexture(scene, url, opts)`). The picture's densest middle is mirror-tiled round each crown at the crown's own brightness; its black becomes the shade inside the plant, and is cut out of the outer leaf layers (shells), so outlines are leaves, not facets. Conifers keep their own colour and take only the pattern; autumn groves and berries keep theirs. `opts`: `scale` (repeats per metre), `crop` (`[u0, v0, w, h]`), `tint` (0 the picture's colour .. 1 the plant's), `cut` (how dark counts as a gap, 0.42), `mix`. Before or after the forest is grown, either way.
+- **`forestDensity(x, z)`**, **`forestCover(x, z)`**, **`speciesAt(x, z, groundY)`**, **`ancientTreesIn(ox, oz, size)`** — where the woods are and what grows in them, pure like `listFeatures`.
 - **`createMountainsInOpenWorld(scene, counts, types, options)`** — mountain/volcano/hill landmark meshes, see above.
 - **`terrainHeight(x, z)`** / **`backgroundTerrainHeight(x, z, hillSize)`** — raw procedural height sampling.
 - **`roadDistance(x, z)`**, **`getMountainFactor(x, z)`** — world-shape queries used for splat/vegetation placement, useful if you're placing your own objects.
 - **`SPAWN_X`**, **`SPAWN_Z`**, **`WATER_LEVEL`** — world constants.
+
+## Forest
+
+**Where.** `forestmap.js` lays real woods over the land: big forests hundreds of metres across with ragged edges, groves out in the open, glades inside the woods, and a ragged wall of trees round every clearing. One kind of tree dominates each stand - spruce on high ground and mountains, pine on its own stretches, oak in the lowlands, birch by the river and in bright groves. They keep off the spawn hub (groves from ~330 out, full woods by ~720), the roads (nothing within 12 of a centreline, thinner along the verges - a road through a wood is a tunnel of trees), the river, the special places, steep slopes, the strange lands' own growth, and the host's kept-clear spots. Some clearings, and rarely the deepest woods, hold an **ancient tree** - a giant three times anything round it, a landmark with spores drifting round its crown.
+
+**What.** Every tree is the module's own low-poly geometry (`treegeo.js`): a trunk that flares into roots and tapers, limbs, a crown of clumps shaded as one soft volume, baked shading, and three levels of detail of the same structure. With them: bushes along the woods' edges, ferns, fallen logs and stumps. The shader (`foliage.js`) sways them in the same wind as the grass, lets the sun glow through the leaves, gives every tree its own shade of green and turns whole broadleaf groves gold and red. The terrain darkens to leaf litter under the canopy. Shafts of sunlight come down through gaps in the canopy along the host's real sun (`shafts.js`) and fade at night; leaves fall and motes drift in the woods by day.
+
+**How it is drawn.** Streamed with the terrain's chunks, each laid out over several frames, dropped completely (instances, bodies, records) once out of range. Every kind is a few meshes drawing all of its trees at once as thin instances, refilled a few times a second with each tree in its own level of detail - a dense forest costs a few dozen draw calls. Within ~72 of the player every tree is also a plain `InstancedMesh` named `t<x>_<z>` and has a static cylinder body round its trunk (logs and stumps get bodies too), in the `cameraPassMask` group so a follow camera is never pulled in by a trunk passing behind the player.
 
 ## Biomes
 

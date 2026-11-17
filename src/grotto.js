@@ -18,7 +18,7 @@ import { GROTTO } from './sites'
 // way in - with stakes and skulls lining the way up to it, a cage hanging off
 // a gibbet, and smoke crawling out of the dark.
 //
-// Inside, under an eleven-metre roof, is a maze of rock walls on a 12 x 9 grid
+// Inside, under an eleven-metre roof, is a maze of rock walls on a 10 x 7 grid
 // of cells, cut by a seeded depth-first search into long winding passages,
 // with a few more walls knocked through so there is more than one way round.
 // Some cells are rooms: the antechamber behind the jaws (left only by its
@@ -37,12 +37,14 @@ const HX = GROTTO.halfX, HZ = GROTTO.halfZ
 // the cave inside
 const IX = HX - GROTTO.wall, IZ = HZ - GROTTO.wall
 const ROOF = GROTTO.roofY
-// the maze's cells - a passage is a cell less a wall's thickness, ~3.9 wide
-const COLS = 12, ROWS = 9
+// the maze's cells - a passage is a cell less a wall's thickness: ~5 wide
+// (it was 12 x 9 cells and ~3.9 - players found it cramped), and every room
+// two cells each way, ~12.4 x 13
+const COLS = 10, ROWS = 7
 const PX = (2 * IX) / COLS, PZ = (2 * IZ) / ROWS
-const MW = 1.3
+const MW = 1.2
 // extra walls knocked through after the search, for loops
-const LOOPS = 6
+const LOOPS = 5
 // the way in, on the front face (still "the jaws" in names and spots)
 const MOUTH = { w: 8, h: 7 }
 // the dark runs down the front from its top, and how many
@@ -54,6 +56,8 @@ const SILL = 2 * CRATE.h
 const WINDOW = { w: 1.6, h: 2.2 }
 // open floor kept round each stash spot (as builders.js's STASH_CLEAR)
 const STASH_CLEAR = 1.4
+// how many fallen adventurers' blades are struck in a maze's floor
+const BLADES = 2
 // the cliff's strata, as the falls' tiers
 const TIER = 3.5
 // the outer colliders' faces sit this far inside the rock's face - its broken
@@ -135,7 +139,8 @@ export function grottoLayout(s) {
     return out
   }
   const ante = addRoom('ante', COLS / 2 - 1, ROWS - 2, 2, 2)
-  const heart = addRoom('heart', COLS / 2 - 1, 3, 2, 2)
+  // the heart back from the antechamber, two rows between them
+  const heart = addRoom('heart', COLS / 2 - 1, Math.max(1, ROWS - 6), 2, 2)
   const secret = addRoom('secret', r() < 0.5 ? 0 : COLS - 2, 0, 2, 2)
   let free = freeBlocks()
   const mine = addRoom('mine', ...free[Math.floor(r() * free.length)], 2, 2)
@@ -231,7 +236,12 @@ export function grottoLayout(s) {
     if (c !== undefined) used.add(c)
     return c
   }
-  // the rarest mushrooms at the back of the furthest dead end
+  // the end of the maze - the dead end furthest from the jaws - keeps a tome
+  // (the game lays a skill book there), out from its back wall with room to
+  // walk round it
+  const tomeEnd = takeEnd()
+  stash('tome', tomeEnd !== undefined ? atWall(tomeEnd, backOf(tomeEnd), 1.5) : [heart.x - heart.hx + 1.6, heart.z - heart.hz + 1.6])
+  // the rarest mushrooms at the back of the next furthest
   const patchEnd = takeEnd()
   stash('patch', patchEnd !== undefined ? atWall(patchEnd, backOf(patchEnd), 1.3) : [heart.x + heart.hx - 1.6, heart.z + heart.hz - 1.6])
   // ores: two in the mine, one in the heart, two at the back of dead ends
@@ -254,6 +264,20 @@ export function grottoLayout(s) {
     const c = takeEnd()
     if (c !== undefined) stash(`ore${ores++}`, atWall(c, backOf(c), 1.15))
   }
+  // blades struck in the floor where someone never made it out (the game puts
+  // a sword in each): in the dead ends left, or failing those, the middle of
+  // a passage as far in as there is a free one
+  for (let i = 0; i < BLADES; i++) {
+    const c = takeEnd()
+    if (c !== undefined) { stash(`blade${i}`, atWall(c, backOf(c), 1.6)); continue }
+    const far = [...Array(N).keys()]
+      .filter(k => roomOf[k] < 0 && !used.has(k) && dist[k] > 0)
+      .sort((a, b) => dist[b] - dist[a])
+      .find(k => isFree(...centre(k), STASH_CLEAR))
+    if (far === undefined) break
+    used.add(far)
+    stash(`blade${i}`, centre(far))
+  }
 
   const L = {
     seed: s.seed, east, north, roomOf, rooms, ante, heart, secret, mine, pens,
@@ -265,7 +289,7 @@ export function grottoLayout(s) {
   return L
 }
 
-/** A grotto's stash spots in the world - chest, weapon, patch, ore0..ore4 - on its floor. */
+/** A grotto's stash spots in the world - chest, weapon, tome, patch, ore0..ore4, blade0..blade1 - on its floor. */
 export function grottoStashSpots(s) {
   const L = grottoLayout(s), f = frameOf(s)
   return Object.entries(L.spots).map(([name, [x, z]]) => ({ name, ...xyz(f.w(x, 0, z)) }))

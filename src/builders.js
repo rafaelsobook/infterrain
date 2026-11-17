@@ -1,6 +1,6 @@
 import { Mesh, VertexData, Matrix, Vector3, ParticleSystem, Color4, DynamicTexture } from '@babylonjs/core'
 import { Geo, mixColor, rng } from './geo'
-import { WELL, FALLS, inSiteFootprint } from './sites'
+import { WELL, FALLS, FALLS_CAVE, inSiteFootprint } from './sites'
 import { WATER_LEVEL, inRiverChannel } from './world'
 import { buildGroundPatch } from './terrain'
 import { drawnHeight } from './ground'
@@ -70,9 +70,6 @@ function place(ctx, geo, f, name, matName) {
 const angDist = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
 const scaleRGB = (c, k) => [c[0] * k, c[1] * k, c[2] * k, c[3] ?? 0]
 
-// the cave behind the falls: how far its centre sits back from the massif's
-// front edge, and its radius
-const FALLS_CAVE = { back: 15, r: 7 }
 
 // ── Stash spots ─────────────────────────────────────────────────────────────
 // Open floor in the hidden places - down the well, in the cave behind the
@@ -87,7 +84,7 @@ const STASH = {
   // either side of the puddle
   well: { chest: [-1.9, 1.7], weapon: [2.4, 1.9], patch: [-3.6, -1.6] },
   // the weapon just behind the plinth, lit by what stands on it
-  falls: { chest: [3, -4.2], weapon: [0, -3.2], patch: [-3.4, -3.6] },
+  falls: { chest: [4.2, -5.4], weapon: [0, -3.2], patch: [-4.6, -4.8] },
 }
 const STASH_CLEAR = 1.4
 // is (x, z) within reach of any of these spots - `pad` for a prop's own size
@@ -680,7 +677,7 @@ function buildFalls(ctx, s) {
 
   // ── the cave behind the falls ──
   const CZ = HD - FALLS_CAVE.back, CR = FALLS_CAVE.r
-  innerDome(cliff, 0, CZ, CR, 0, 2.4, 6.2, 36, (y, a) => [0.16, 0.15, 0.16, 0], (a, y) => angDist(a, Math.PI / 2) < (MOUTH_W + 0.3) / CR && y < MOUTH_H, s.seed * 7)
+  innerDome(cliff, 0, CZ, CR, 0, FALLS_CAVE.wallH, FALLS_CAVE.topY, 48, (y, a) => [0.16, 0.15, 0.16, 0], (a, y) => angDist(a, Math.PI / 2) < (MOUTH_W + 0.3) / CR && y < MOUTH_H, s.seed * 7)
   disc(cliff, 0, 0.03, CZ, CR + 0.5, 36, [0.12, 0.11, 0.12, 0])
   const TZ0 = CZ + CR - 0.8, TZ1 = faceZ + 0.9
   const TS = 6
@@ -707,7 +704,8 @@ function buildFalls(ctx, s) {
   const pal = CRYSTAL_PALETTES[1]
   const shrine = new Geo()
   for (let i = 0; i < 5; i++) {
-    const a0 = r() * TAU, d = 3.2 + r() * 2.8
+    // out toward the cave's wall, whatever its size (the same draws as ever)
+    const a0 = r() * TAU, d = CR * (0.46 + r() * 0.4)
     const sc = 0.35 + r() * 0.35
     const cg = crystalClusterGeo(Math.floor(r() * 1e6), pal).geo
     const turn = r() * TAU
@@ -858,10 +856,11 @@ function buildFalls(ctx, s) {
   }
   // the tunnel's walls and the cave's
   for (const sx of [-1, 1]) boxF(ctx, f, sx * (MOUTH_W + 0.55), MOUTH_H / 2 + 0.5, (TZ0 + faceZ) / 2, 1, MOUTH_H + 1, faceZ - TZ0 + 1.5)
-  for (let i = 0; i < 18; i++) {
-    const a = ((i + 0.5) / 18) * TAU
+  const RING = Math.round(18 * CR / 7)
+  for (let i = 0; i < RING; i++) {
+    const a = ((i + 0.5) / RING) * TAU
     if (angDist(a, Math.PI / 2) < (MOUTH_W + 0.4) / CR) continue
-    boxF(ctx, f, Math.cos(a) * (CR + 0.5), 3, CZ + Math.sin(a) * (CR + 0.5), 1, 6, (TAU * (CR + 0.5) / 18) * 1.12, -a)
+    boxF(ctx, f, Math.cos(a) * (CR + 0.5), 3, CZ + Math.sin(a) * (CR + 0.5), 1, 6, (TAU * (CR + 0.5) / RING) * 1.12, -a)
   }
   boxF(ctx, f, 0, 0.45, CZ - 1.5, 1.3, 0.9, 1.3, 0.3)
 

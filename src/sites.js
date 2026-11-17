@@ -129,6 +129,10 @@ export const FALLS = {
   poolDepth: 3.6,
   ledge: 2.6,        // dry walk between the cliff foot and the pool, behind the water
 }
+// the cave behind the falls (builders.js): how far its centre sits back from
+// the massif's front edge, its radius, its walls' height and its dome's top.
+// Radius 7 under a 6.2 dome was too tight to fight in - now 20 across
+export const FALLS_CAVE = { back: 15, r: 10, wallH: 3.2, topY: 8 }
 
 // ── pre-site ground ──────────────────────────────────────────────────────────
 // world.js hands over the land as it is before any site touches it - sites
@@ -422,6 +426,43 @@ export function grottoInteriorAt(x, y, z, margin = 0) {
         if (s.kind !== 'grotto') continue
         const hx = s.rect.hx - GROTTO.wall + margin, hz = s.rect.hz - GROTTO.wall + margin
         if (Math.abs(x - s.x) < hx && Math.abs(z - s.z) < hz && y > s.H - 2 && y < s.H + GROTTO.roofY) return s
+      }
+    }
+  return null
+}
+
+/**
+ * The hidden place this point is INSIDE, if any - a grotto's maze (as
+ * grottoInteriorAt), a well's shaft below its rim, or the cave behind a
+ * falls - or null. y is the point's height (a character's middle will do);
+ * `margin` widens each a little, so a host can switch on going in and use a
+ * larger margin to switch off coming out, and never flicker on the edge.
+ * Returns { kind, key, x, y, z, hx, hz, bottom, top }: the place's middle on
+ * its floor and the half-size and height range of the box it fills - what a
+ * host lighting it (ambient occlusion, say) needs to know is "in" there.
+ */
+export function siteInteriorAt(x, y, z, margin = 0) {
+  const ix = Math.floor(x / SITE_CELL), iz = Math.floor(z / SITE_CELL)
+  for (let dz = -1; dz <= 1; dz++)
+    for (let dx = -1; dx <= 1; dx++) {
+      for (const s of cellSites(ix + dx, iz + dz)) {
+        if (s.kind === 'grotto') {
+          const hx = s.rect.hx - GROTTO.wall, hz = s.rect.hz - GROTTO.wall
+          if (Math.abs(x - s.x) < hx + margin && Math.abs(z - s.z) < hz + margin && y > s.H - 2 && y < s.H + GROTTO.roofY)
+            return { kind: 'grotto', key: s.key, x: s.x, y: s.H, z: s.z, hx: s.rect.hx, hz: s.rect.hz, bottom: s.H - 2, top: s.H + GROTTO.roofY + 2 }
+        } else if (s.kind === 'well') {
+          // the shaft, turned its quarter turns, from its rim down to its floor
+          const across = s.turn % 2 === 1
+          const hx = across ? WELL.halfZ : WELL.halfX, hz = across ? WELL.halfX : WELL.halfZ
+          if (Math.abs(x - s.x) < hx + margin && Math.abs(z - s.z) < hz + margin && y < s.H - 0.6 + margin && y > s.H - s.depth - 3)
+            return { kind: 'well', key: s.key, x: s.x, y: s.H - s.depth, z: s.z, hx: hx + 1, hz: hz + 1, bottom: s.H - s.depth - 2, top: s.H + 2 }
+        } else if (s.kind === 'falls') {
+          // the cave's middle: back from the massif's front edge, under its dome
+          const back = FALLS.halfD - FALLS_CAVE.back
+          const cx = s.massif.x + Math.sin(s.yaw) * back, cz = s.massif.z + Math.cos(s.yaw) * back
+          if (Math.hypot(x - cx, z - cz) < FALLS_CAVE.r + margin && y > s.H - 2 && y < s.H + FALLS_CAVE.topY)
+            return { kind: 'falls', key: s.key, x: cx, y: s.H, z: cz, hx: FALLS_CAVE.r + 2, hz: FALLS_CAVE.r + 2, bottom: s.H - 2, top: s.H + FALLS_CAVE.topY + 2 }
+        }
       }
     }
   return null

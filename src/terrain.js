@@ -7,6 +7,7 @@ import { riverCenterX, riverProfileAt } from './river'
 import { groundSplatMaps } from './textures'
 import { setTerrainStep } from './river'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
+import { forestCover } from './forestmap'
 
 const LOG_PREFIX = '[infterrain]'
 
@@ -248,6 +249,20 @@ ${FOG_FACTOR_GLSL}
       }
     }
 
+    // the forest floor - under the canopy (forestmap.js) the grass gives way
+    // to leaf litter and moss, browner and darker and mottled, and the sun
+    // reaches it only in patches. Kept off the roads and the rock
+    float canopy = vBiome2.w * (1.0 - vSplat.y) * (1.0 - vSplat.z * 0.7);
+    float shade = 0.0;
+    if (canopy > 0.003) {
+      float litter = vnoise(vPos.xz * 0.55) * 0.6 + vnoise(vPos.xz * 2.1) * 0.4;
+      vec3 floorC = mix(vec3(0.27, 0.22, 0.14), vec3(0.34, 0.32, 0.17), litter);
+      floorC = mix(floorC, vec3(0.2, 0.28, 0.11), smoothstep(0.55, 0.8, vnoise(vPos.xz * 0.12 + 5.0)) * 0.7);
+      alb = mix(alb, mix(alb, floorC * 1.1, 0.55), canopy * 0.7);
+      float dapple = smoothstep(0.35, 0.75, vnoise(vPos.xz * 0.19 + 13.0));
+      shade = canopy * (0.2 - dapple * 0.16);
+    }
+
     // wet shore - the ground darkens over the last stretch above any water
     // line, lake or river, so a shore reads as one instead of grass running
     // straight into the water
@@ -256,7 +271,7 @@ ${FOG_FACTOR_GLSL}
     alb = mix(alb, alb * vec3(0.52, 0.56, 0.5), wet * 0.85);
 
     float hemi = dot(vNorm, normalize(sunDir)) * 0.32 + 0.68;
-    vec3 lit   = alb * (sunColor * hemi + ambientColor) + glow;
+    vec3 lit   = alb * (sunColor * hemi * (1.0 - shade) + ambientColor) + glow;
 
     // fog.js owns the distance and curve maths, shared with grass.js so the
     // two cannot drift into fogging at different rates in the same scene
@@ -391,7 +406,8 @@ function splatAt(x, z, slope, rd, clr) {
 //   aBiome   emberfrost, thornvine, cloudmeadow, crystal weights
 //   aBiome2  skyneedle weight, lava level (emberfrost only, far below
 //            elsewhere so it never lights anything), the water line the
-//            shore darkens toward, and a spare
+//            shore darkens toward, and the canopy over it (forestmap.js) -
+//            what the forest floor is painted by
 function biomeAttributes(wx, wz, out4a, out4b, ia) {
   const w = biomeWeightsAt(wx, wz)
   out4a[ia]     = w.emberfrost
@@ -401,7 +417,7 @@ function biomeAttributes(wx, wz, out4a, out4b, ia) {
   out4b[ia]     = w.skyneedle
   out4b[ia + 1] = w.emberfrost > 0.005 ? lavaLevelAt(wx, wz) : -1000
   out4b[ia + 2] = waterLineAt(wx, wz)
-  out4b[ia + 3] = 0
+  out4b[ia + 3] = forestCover(wx, wz)
 }
 
 // the water surface the shore darkens toward: the river's own surface along

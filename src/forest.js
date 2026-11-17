@@ -1,45 +1,173 @@
-import { Mesh, MeshBuilder, SceneLoader, StandardMaterial, Texture, Color3, Vector3, Quaternion } from '@babylonjs/core'
+import {
+  Mesh, SceneLoader, Texture, TransformNode, Vector3, Matrix, Quaternion, BoundingInfo,
+  PhysicsBody, PhysicsMotionType, PhysicsShapeCylinder, PhysicsShapeBox,
+  ParticleSystem, DynamicTexture, Color4,
+} from '@babylonjs/core'
 import '@babylonjs/loaders/glTF'
-import { terrainHeight, roadDistance, getMountainFactor, SPAWN_X, SPAWN_Z, WATER_LEVEL, inRiverChannel } from './world'
-import { sampleTerrainSurfaceHeight } from './terrain'
-import { foliageSuppression } from './biomes'
+import { hash } from './noise'
+import { WATER_LEVEL, inRiverChannel, roadDistance, SPAWN_X, SPAWN_Z, getMountainFactor } from './world'
+import { drawnHeight } from './ground'
 import { inSiteFootprint } from './sites'
+import { keepClearFactor } from './keepclear'
+import { clearingAt } from './layout'
+import { foliageSuppression } from './biomes'
+import { forestDensity, speciesAt, pickSpecies, ancientTreesIn, ROAD_CLEAR, ROAD_VERGE } from './forestmap'
+import { oakGeo, birchGeo, pineGeo, spruceGeo, elderGeo, bushGeo, fernGeo, logGeo, stumpGeo } from './treegeo'
+import { foliageMaterial, autumnAt, setFoliagePhoto, disposeFoliagePhoto } from './foliage'
 
-const CHUNK_SIZE      = 256
-const TREE_GRID       = 35
-const VIEW_R          = 1
-const UNLOAD_R        = 2
-const TREE_BASE_SCALE = 1.0
+// THE LEAF PHOTOS, per scene: one for the bushes, one for the trees' crowns.
+// setBushTexture / setTreeTexture may come before the forest is grown (kept
+// until then) or after (laid on at once).
+const LEAF_PHOTOS = new WeakMap()   // scene -> { bush: {url, opts}, tree: {url, opts}, forests: Set of mats }
+const TREE_MATS = ['broadleaf', 'birch', 'conifer', 'elder']
+function leafPhotos(scene) {
+  let entry = LEAF_PHOTOS.get(scene)
+  if (!entry) LEAF_PHOTOS.set(scene, entry = { bush: null, tree: null, forests: new Set() })
+  return entry
+}
+// lay a forest's photos on its materials - each kind at its own size and tint (MATS[..].photo)
+function applyLeafPhotos(scene, mats, entry, which = null) {
+  if (which !== 'tree') setFoliagePhoto(scene, mats.bush, entry.bush?.url, { ...MATS.bush.photo, ...entry.bush?.opts })
+  if (which !== 'bush') for (const name of TREE_MATS) setFoliagePhoto(scene, mats[name], entry.tree?.url, { ...MATS[name].photo, ...entry.tree?.opts })
+}
 
-const FAKE_TREE_IDX  = 3
-const FAKE_TREE_SIZE = 35
+/**
+ * Bushes made of a leaf picture (url - e.g. the host's grass bush1.jpg)
+ * instead of plain green: foliage.js's setFoliagePhoto on every forest's bush
+ * material in `scene`, the picture's black cut out of the bushes' outer leaf
+ * layers. opts: { scale, crop, mix, tint, cut } (see setFoliagePhoto).
+ * null url: plain green again.
+ */
+export function setBushTexture(scene, url, opts = {}) {
+  const entry = leafPhotos(scene)
+  entry.bush = url ? { url, opts } : null
+  for (const mats of entry.forests) applyLeafPhotos(scene, mats, entry, 'bush')
+}
 
-// modelIdx 0 is the "healthy" tree, picked whenever a slot doesn't roll dead/fake
-// (see spawnChunkTrees). modelIdx 1/2 are the dead-tree alternatives, chosen
-// between each other via a coinflip. Pass a same-shaped 3-path array to
-// createOpenWorld()/createForest() to swap the actual glb assets used for
-// each role without touching this file.
+/**
+ * The same for the trees' crowns - oak, birch, pine, spruce and the ancient
+ * trees - each at its own leaf size, the conifers keeping their own
+ * blue-green (the picture gives them only its pattern of leaf and shade).
+ * opts override every species' own. null url: plain crowns again.
+ */
+export function setTreeTexture(scene, url, opts = {}) {
+  const entry = leafPhotos(scene)
+  entry.tree = url ? { url, opts } : null
+  for (const mats of entry.forests) applyLeafPhotos(scene, mats, entry, 'tree')
+}
+import { shaftMaterial, shaftMesh } from './shafts'
+
+// ── The forest ──────────────────────────────────────────────────────────────
+//
+// Woods where forestmap.js says the woods are - real forests and groves and
+// glades, stands of oak, birch, pine and spruce, an ancient giant in some of
+// the clearings - grown from treegeo.js's own low-poly trees, with bushes
+// along the woods' edges, ferns, fallen logs and stumps on the forest floor.
+// The host's own glb trees are kept too: the healthy one as the lone tree out
+// in a meadow, the dead ones as snags in the far, dying country.
+//
+// HOW IT IS DRAWN, so that "infinite trees" never means an infinite cost:
+//
+//   STREAMED with the terrain: the chunks round the camera (viewRadius), each
+//   laid out over several frames (a time budget a frame - a dense chunk is
+//   hundreds of trees, laid out at once that was a visible hitch), and each
+//   dropped - every instance, body and record of it - once it is UNLOAD_R
+//   chunks away. Nothing about a chunk outlives it.
+//
+//   BATCHED, not one object per tree: every kind of tree is a few meshes (one
+//   per variant per level of detail), each drawing all of its trees at once as
+//   thin instances. A few times a second the batches are refilled from the
+//   chunks' records - each tree by its own distance into lod 0 (full), lod 1
+//   (reduced) or lod 2 (a far proxy) - so a thousand trees cost a handful of
+//   draw calls, the faces drawn fall off with distance, and no per-tree object
+//   sits in the scene for the engine to walk every frame.
+//
+//   REAL near the player: within NEAR_R of the camera's focus (the player, for
+//   an orbit camera) every tree is also a plain InstancedMesh named
+//   t<x>_<z> - what the vessel client looks for (its castles switch off trees
+//   that grow inside them, its fireflies are born among them, its building
+//   placement steps round them) - and has a static physics body round its
+//   trunk, as do the logs and stumps, so you walk into a tree instead of
+//   through it. Past NEAR_R + NEAR_SLACK both go again. A few hundred at most,
+//   however big the forest.
+
+const CHUNK = 256
+const LOG = '[infterrain]'
+
+// the woods' grid: one tree per cell at most, jittered inside it
+const TREE_CELL = 8.5
+// bushes' grid, separate so they stand between the trees
+const BUSH_CELL = 7
+// how many of the cells a full-density wood fills
+const DENSITY = 0.95
+
+// near the player: real instances and trunk bodies within NEAR_R, gone again past NEAR_R + NEAR_SLACK
+const NEAR_R = 72
+const NEAR_SLACK = 16
+
+// (MATS below - photo: how a leaf picture lies on that kind, see setTreeTexture)
+// what each kind is drawn as, and how far each level of detail reaches.
+//   lods  [end of lod 0, end of lod 1] - past the last one: lod 2 if `far`, else not drawn
+//   keep  how much of the woods' density this species takes (big crowns stand further apart)
+//   tree  it is a tree: named instance near the player, and a trunk body
+const KINDS = {
+  oak:    { build: oakGeo,    variants: 4, mat: 'broadleaf', lods: [95, 215], far: true, tree: true, keep: 0.7, scale: [0.82, 1.22] },
+  birch:  { build: birchGeo,  variants: 3, mat: 'birch',     lods: [95, 215], far: true, tree: true, keep: 1.0, scale: [0.8, 1.15] },
+  pine:   { build: pineGeo,   variants: 3, mat: 'conifer',   lods: [95, 215], far: true, tree: true, keep: 0.82, scale: [0.85, 1.2] },
+  spruce: { build: spruceGeo, variants: 4, mat: 'conifer',   lods: [95, 215], far: true, tree: true, keep: 1.0, scale: [0.72, 1.2] },
+  elder:  { build: elderGeo,  variants: 2, mat: 'elder',     lods: [150, 300], far: true, tree: true, scale: [0.95, 1.1] },
+  bush:   { build: bushGeo,   variants: 5, mat: 'bush',      lods: [65, 150] },
+  fern:   { build: fernGeo,   variants: 3, mat: 'fern',      lods: [48], single: true },
+  log:    { build: logGeo,    variants: 3, mat: 'wood',      lods: [75, 160] },
+  stump:  { build: stumpGeo,  variants: 2, mat: 'wood',      lods: [60, 130] },
+}
+const SPECIES_KINDS = ['oak', 'birch', 'pine', 'spruce']
+
+const MATS = {
+  broadleaf: { sway: 0.55, swayHeight: 12, flutter: 0.05, autumn: 1, trans: 0.9, texScale: 1.1, texMix: 0.6, photo: { scale: 0.5, tint: 0.2 } },
+  birch:     { sway: 0.7, swayHeight: 11, flutter: 0.06, autumn: 1, trans: 1.0, texScale: 1.6, texMix: 0.35, lift: 0.07, photo: { scale: 0.62, tint: 0.3 } },
+  conifer:   { sway: 0.38, swayHeight: 16, flutter: 0.02, autumn: 0, trans: 0.35, texScale: 0.9, texMix: 0.6, photo: { scale: 0.8, tint: 1 } },
+  elder:     { sway: 0.3, swayHeight: 34, flutter: 0.07, autumn: 0.35, trans: 0.95, texScale: 0.45, texMix: 0.7, tintVar: 0.1, photo: { scale: 0.34, tint: 0.15 } },
+  bush:      { sway: 0.12, swayHeight: 1.6, flutter: 0.04, autumn: 1, trans: 0.5, texMix: 0, photo: { scale: 0.9 } },
+  fern:      { sway: 0.14, swayHeight: 1, flutter: 0.035, autumn: 0.6, trans: 0.7, texMix: 0, twoSided: true },
+  wood:      { texScale: 1.2, texMix: 0.7, tintVar: 0.25 },
+}
+
+// trunk bodies: a cylinder this tall, sunk this far into the ground. Tall
+// enough nobody jumps over one
+const TRUNK_BODY_H = 7
+const TRUNK_SINK = 1
+// how far round an ancient tree's trunk nothing else grows
+const GIANT_CLEAR = 11
+// light shafts (shafts.js): one candidate per SHAFT_CELL, where the canopy is
+// broken (not open land, not the darkest heart of the wood), drawn out to SHAFT_FAR
+const SHAFT_CELL = 30
+const SHAFT_FAR = 240
+// an ancient tree within this of the camera has spores drifting round its crown
+const GIANT_AIR_R = 150
+
+// The host's glb trees (createOpenWorld's treePaths): [0] the healthy tree -
+// grown here as the lone tree out in a meadow, [1] and [2] dead trees - snags
+// in the dying land far from spawn and up on the mountains
+const GLB_LONE = 0
+
 // Relative (not root-absolute) - resolves against wherever index.html is
-// actually served from, rather than assuming the app sits at the domain
-// root. Callers that pass their own paths to createOpenWorld()/createForest()
-// aren't affected either way, but these are the fallback if they don't.
+// served from. Callers that pass their own paths to createOpenWorld() /
+// createForest() aren't affected.
 export const DEFAULT_TREE_PATHS = [
   './models/trees/tree_1.glb',
   './models/trees/dead_tree_1.glb',
   './models/trees/deadtree1.glb',
 ]
 
-// Billboard impostor used for far/cheap trees (modelIdx FAKE_TREE_IDX) — a
-// flat plane textured with this cutout, always facing the camera.
+// The far trees used to be a billboard cut-out (this image) mixed in among
+// the real ones; every tree now has its own far level of detail instead.
+// Still accepted, so existing calls keep working - no longer drawn.
 export const DEFAULT_FAKE_TREE_PATH = './images/fakeprops/faketree.webp'
 
-// Leaf textures here are photo cutouts on a white background — the white
-// bleeds through the leaf gaps even at full res, and once GPU-generated
-// mipmaps kick in for small/distant tree instances, that white gets
-// averaged into the leaf color too, turning far canopies pale/white.
-// Forcing bilinear-only (no mip) sampling keeps every instance reading the
-// unblurred, correctly-colored top-level texture, trading a bit of
-// distant shimmer for not having ghost-white trees.
+// Leaf textures in the glb trees are photo cutouts on a white background - the
+// white bleeds into the leaf colour once mipmaps average it in, turning far
+// canopies pale. Bilinear-only sampling keeps every instance on the top level.
 function disableFoliageMips(material) {
   const mats = material?.subMaterials ?? (material ? [material] : [])
   mats.forEach(m => {
@@ -48,174 +176,840 @@ function disableFoliageMips(material) {
   })
 }
 
-function rnd(a, b) {
-  let v = (7 * 1234567 + a * 374761393 + b * 668265263) | 0
-  v = Math.imul(v ^ (v >>> 13), 1274126177)
-  return ((v ^ (v >>> 16)) >>> 0) / 4294967296
+// a glb's own colour scaled - the dead trees' bleached bark glared white
+// against the woods. These materials are the forest's own (loaded for it)
+function tintGlb(material, k) {
+  const mats = material?.subMaterials ?? (material ? [material] : [])
+  mats.forEach(m => {
+    if (m?.diffuseColor) m.diffuseColor.scaleInPlace(k)
+    if (m?.albedoColor) m.albedoColor.scaleInPlace(k)
+  })
 }
 
-function buildFakeTreeMaster(scene, fakeTreePath) {
-  const master = MeshBuilder.CreatePlane('master_fakeTree', { size: FAKE_TREE_SIZE }, scene)
-  const mat = new StandardMaterial('fakeTreeMat', scene)
-  const tex = new Texture(fakeTreePath, scene)
-  tex.hasAlpha = true
-  tex.updateSamplingMode(Texture.LINEAR_LINEAR)
-  mat.diffuseTexture  = tex
-  mat.specularColor   = new Color3(0, 0, 0)
-  mat.backFaceCulling = false
-  master.material    = mat
-  master.isVisible   = false
-  master.isPickable  = false
-  master.billboardMode = Mesh.BILLBOARDMODE_Y
-  return { master, groundOffset: FAKE_TREE_SIZE / 2, billboard: true }
+async function loadGlb(scene, path, tint = 1) {
+  const { meshes } = await SceneLoader.ImportMeshAsync('', '', path, scene)
+  const geom = meshes.filter(m => m.getTotalVertices() > 0)
+  const master = Mesh.MergeMeshes(geom, true, true, undefined, false, true) ?? geom[0]
+  master.name = `master_${path}`
+  master.refreshBoundingInfo()
+  disableFoliageMips(master.material)
+  if (tint !== 1) tintGlb(master.material, tint)
+  const bb = master.getBoundingInfo().boundingBox
+  master.isVisible = false
+  master.isPickable = false
+  meshes.filter(m => m.getTotalVertices() === 0).forEach(m => m.dispose())
+  return { master, groundOffset: -bb.minimum.y, height: bb.maximum.y - bb.minimum.y, radius: Math.max(bb.extendSize.x, bb.extendSize.z) }
 }
 
-async function loadMasters(scene, treePaths, fakeTreePath) {
-  const masters = []
-  for (const path of treePaths) {
-    const { meshes } = await SceneLoader.ImportMeshAsync('', '', path, scene)
-    const geom = meshes.filter(m => m.getTotalVertices() > 0)
-    const master = Mesh.MergeMeshes(geom, true, true, undefined, false, true) ?? geom[0]
-    master.name = `master_${path}`
-    master.refreshBoundingInfo()
-    disableFoliageMips(master.material)
-    const minY = master.getBoundingInfo().boundingBox.minimum.y
-    const groundOffset = -minY
-    master.isVisible  = false
-    master.isPickable = false
-    meshes.filter(m => m.getTotalVertices() === 0).forEach(m => m.dispose())
-    masters.push({ master, groundOffset })
+// a far-off, tiny bounding box for every batch mesh: the engine never culls
+// them (alwaysSelectAsActiveMesh - the forest picks what to draw itself), and
+// a host walking scene.meshes by bounding box (the vessel's building
+// placement, intersection triggers) never finds a forest-sized box round itself
+const batchBox = () => new BoundingInfo(new Vector3(999999.5, -100000.5, 999999.5), new Vector3(1000000.5, -99999.5, 1000000.5))
+
+class Batch {
+  constructor(mesh) {
+    this.mesh = mesh
+    mesh.isPickable = false
+    mesh.alwaysSelectAsActiveMesh = true
+    mesh.doNotSyncBoundingInfo = true
+    mesh.setBoundingInfo(batchBox())
+    mesh.freezeWorldMatrix()
+    mesh.setEnabled(false)
+    this.cap = 64
+    this.data = new Float32Array(this.cap * 16)
+    this.count = 0
+    this.sized = false
   }
-  masters[FAKE_TREE_IDX] = buildFakeTreeMaster(scene, fakeTreePath)
-  return masters
+  push(m) {
+    if (this.count >= this.cap) {
+      const bigger = new Float32Array(this.cap * 2 * 16)
+      bigger.set(this.data)
+      this.data = bigger
+      this.cap *= 2
+      this.sized = false
+    }
+    this.data.set(m, this.count * 16)
+    this.count++
+  }
+  upload() {
+    const mesh = this.mesh
+    if (!this.count) {
+      if (mesh.isEnabled()) mesh.setEnabled(false)
+      return
+    }
+    if (!this.sized) {
+      mesh.thinInstanceSetBuffer('matrix', this.data, 16, false)
+      this.sized = true
+    }
+    mesh.thinInstanceCount = this.count
+    mesh.thinInstanceBufferUpdated('matrix')
+    if (!mesh.isEnabled()) mesh.setEnabled(true)
+  }
 }
 
-const UP = Vector3.Up()
+const TMP_Q = new Quaternion()
+const TMP_S = new Vector3()
+const TMP_T = new Vector3()
+const TMP_M = new Matrix()
+const UP = new Vector3(0, 1, 0)
+const ID_Q = Quaternion.Identity()
 
-function alignToNormal(normal, yaw) {
-  const yawQuat = Quaternion.RotationAxis(UP, yaw)
-  const axis = Vector3.Cross(UP, normal)
-  const axisLen = axis.length()
-  if (axisLen < 1e-6) return yawQuat
-  axis.scaleInPlace(1 / axisLen)
-  const angle = Math.acos(Math.min(1, Math.max(-1, Vector3.Dot(UP, normal))))
-  const tiltQuat = Quaternion.RotationAxis(axis, angle)
-  return tiltQuat.multiply(yawQuat)
-}
+/**
+ * Start growing the forest. Called by createOpenWorld; a custom setup calls it
+ * after createInfiniteTerrain.
+ *
+ * options
+ *   viewRadius     chunks round the camera that have trees (the terrain's own)
+ *   unloadRadius   chunks further than this are dropped (default viewRadius + 1)
+ *   physics        false: no trunk bodies even with a physics engine
+ *   cameraPassMask collision-filter bit the host camera's ray skips (colliders.js) -
+ *                  trunk bodies are in it, so a tree passing behind the player
+ *                  never snaps the camera in
+ *   density        a multiplier on how thick the woods grow (1)
+ *   undergrowth    false: no bushes, ferns, logs or stumps
+ *   ambience       false: no falling leaves or drifting motes in the woods
+ *   lightShafts    false: no shafts of sunlight through the canopy
+ *   focus          () => {x, z} - whose surroundings get real trees and trunk
+ *                  bodies (default: an orbit camera's target, else the camera)
+ */
+export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTreePath = DEFAULT_FAKE_TREE_PATH, verts = 17, options = {}) {
+  void fakeTreePath
+  const {
+    viewRadius = 1,
+    unloadRadius,
+    physics = true,
+    cameraPassMask = 1 << 30,
+    density: densityScale = 1,
+    undergrowth = true,
+    ambience = true,
+    lightShafts = true,
+    focus = null,
+  } = options
+  const VIEW_R = viewRadius
+  const UNLOAD_R = unloadRadius ?? viewRadius + 1
+  const step = CHUNK / (verts - 1)
+  const t0 = performance.now()
 
-function spawnChunkTrees(masters, ox, oz, verts) {
-  const insts = []
-  const slots = Math.ceil(CHUNK_SIZE / TREE_GRID)
-  for (let iz = 0; iz < slots; iz++) {
-    for (let ix = 0; ix < slots; ix++) {
-      const bx = ox + ix * TREE_GRID
-      const bz = oz + iz * TREE_GRID
-      const k1 = bx | 0, k2 = bz | 0
-      if (rnd(k1, k2) > 0.40) continue
-      const wx = bx + (rnd(k1, k2 + 1) - 0.5) * TREE_GRID * 0.75
-      const wz = bz + (rnd(k1 + 1, k2) - 0.5) * TREE_GRID * 0.75
-      const dHub = Math.hypot(wx - SPAWN_X, wz - SPAWN_Z)
-      if (dHub < 350) continue
-      if (roadDistance(wx, wz) < 9) continue
-      // out of the water, and off the immediate shore too - a tree trunk
-      // standing at the exact waterline reads as a mistake. Same reasoning
-      // grass.js gives for why WATER_LEVEL alone does not cover the river
-      if (inRiverChannel(wx, wz, 4)) continue
-      // off the special places (sites.js), and thinned out where a biome has
-      // its own growth instead (biomes.js) - no oaks in a lava field
-      if (inSiteFootprint(wx, wz, 6)) continue
-      const crowded = foliageSuppression(wx, wz, 'tree')
-      if (crowded > 0 && rnd(k1 + 21, k2 + 23) < crowded) continue
-      const hRaw = terrainHeight(wx, wz)
-      if (hRaw < WATER_LEVEL + 2) continue
-      const hX  = terrainHeight(wx + 5, wz)
-      const hZ  = terrainHeight(wx, wz + 5)
-      const dhx = (hX - hRaw) / 5
-      const dhz = (hZ - hRaw) / 5
-      const slope = Math.hypot(dhx, dhz)
-      if (slope > 0.38) continue
-      const mf = getMountainFactor(wx, wz)
-      if (mf > 0.35 && slope > 0.10) continue
-      const deadBias = Math.max(0, (dHub - 4000) / 9000)
-      const typeRoll = rnd(k1 + 7, k2 + 11)
-      const fakeRoll = rnd(k1 + 15, k2 + 17)
-      let modelIdx = 0
-      if (fakeRoll < 0.20) {
-        modelIdx = FAKE_TREE_IDX
-      } else if (mf > 0.35 || typeRoll < deadBias * 0.65) {
-        modelIdx = rnd(k1 + 3, k2 + 3) > 0.5 ? 1 : 2
+  // ── materials and the meshes every tree is drawn with ──
+  const mats = {}
+  for (const [name, o] of Object.entries(MATS)) mats[name] = foliageMaterial(scene, name, o)
+  // the leaf photos (setBushTexture, setTreeTexture), now or whenever they're set
+  const photos = leafPhotos(scene)
+  photos.forests.add(mats)
+  applyLeafPhotos(scene, mats, photos)
+
+  // per kind, per variant: { lods: [Batch, Batch, Batch?], source: Mesh (trees), info }
+  const kinds = {}
+  for (const [kind, spec] of Object.entries(KINDS)) {
+    if (!undergrowth && !spec.tree) continue
+    kinds[kind] = []
+    for (let v = 0; v < spec.variants; v++) {
+      const seed = (9001 + v * 7919 + kind.length * 104729 + kind.charCodeAt(0) * 31) >>> 0
+      const lodCount = spec.single ? 1 : spec.far ? 3 : 2
+      const lods = []
+      let info = null
+      for (let l = 0; l < lodCount; l++) {
+        const built = spec.build(seed, l)
+        if (l === 0) info = built
+        const mesh = built.geo.toMesh(`infterrain_woods_${kind}${v}_l${l}`, scene, mats[spec.mat])
+        lods.push(new Batch(mesh))
       }
-      const rotY  = rnd(k1 + 5, k2) * Math.PI * 2
-      const scale = (0.85 + rnd(k1, k2 + 7) * 0.50) * TREE_BASE_SCALE
-      const { master, groundOffset, billboard } = masters[modelIdx]
-      const inst = master.createInstance(`t${k1}_${k2}`)
-      const sink = groundOffset === 0 ? -(0.5 + rnd(k1 + 9, k2 + 13) * 0.5) : 0
-      // Ground on the same flat-shaded surface the chunk mesh actually draws
-      // (not the raw analytic terrainHeight), so trees don't float over/sink
-      // into the coarse mesh wherever the real curve bulges away from it.
-      const hGround = sampleTerrainSurfaceHeight(wx, wz, verts)
-      inst.position.set(wx, hGround + groundOffset * scale + sink, wz)
-      if (billboard) {
-        inst.billboardMode = Mesh.BILLBOARDMODE_Y
-      } else {
-        const normal = new Vector3(-dhx, 1, -dhz).normalize()
-        inst.rotationQuaternion = alignToNormal(normal, rotY)
+      let source = null
+      if (spec.tree) {
+        // the InstancedMesh source for near trees - its own copy of lod 0, as
+        // a mesh cannot be both thin-instanced and instanced
+        source = spec.build(seed, 0).geo.toMesh(`infterrain_wood_${kind}${v}`, scene, mats[spec.mat])
+        source.isVisible = false
+        source.isPickable = false
       }
-      inst.scaling.setAll(scale)
-      inst.isPickable = false
-      insts.push(inst)
+      kinds[kind].push({ lods, source, info })
     }
   }
-  return insts
-}
 
-export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTreePath = DEFAULT_FAKE_TREE_PATH, verts = 17) {
-  const masters    = await loadMasters(scene, treePaths, fakeTreePath)
-  const treeChunks = new Map()
-  const buildQueue = []
-  const QUEUE_BATCH = 6
+  // the light coming down through the canopy
+  const shaftBatch = lightShafts ? new Batch(shaftMesh(scene, shaftMaterial(scene))) : null
 
-  function enqueue(key, ox, oz, dist2) {
-    let lo = 0, hi = buildQueue.length
-    while (lo < hi) { const mid = (lo + hi) >>> 1; buildQueue[mid].dist2 < dist2 ? lo = mid + 1 : hi = mid }
-    buildQueue.splice(lo, 0, { key, ox, oz, dist2 })
+  // the host's glb trees - each one optional: a missing file costs that kind, nothing else
+  const glbs = []
+  for (let i = 0; i < Math.min(3, treePaths?.length ?? 0); i++) {
+    try {
+      const g = await loadGlb(scene, treePaths[i], i === GLB_LONE ? 1 : 0.5)
+      const copy = g.master.clone(`infterrain_woods_glb${i}`)
+      copy.makeGeometryUnique()
+      copy.isVisible = true
+      glbs[i] = { ...g, batch: new Batch(copy), lods: i === GLB_LONE ? [400] : [260] }
+    } catch (err) {
+      console.warn(`${LOG} forest: could not load ${treePaths[i]} - growing without it`, err)
+    }
   }
 
-  function update(camX, camZ) {
-    const cx0 = Math.floor(camX / CHUNK_SIZE)
-    const cz0 = Math.floor(camZ / CHUNK_SIZE)
-    for (const [key, insts] of treeChunks) {
+  // ── physics ──
+  const engine = scene.getPhysicsEngine?.()
+  const bodiesOn = physics && !!engine && (engine.getPluginVersion?.() ?? 2) === 2
+  const shapes = new Map()
+  function cylinderShape(radius, height) {
+    const r = Math.max(0.12, Math.round(radius * 20) / 20)
+    const key = `c${r}_${height}`
+    let s = shapes.get(key)
+    if (!s) {
+      s = new PhysicsShapeCylinder(new Vector3(0, -height / 2, 0), new Vector3(0, height / 2, 0), r, scene)
+      s.material = { friction: 0.3, restitution: 0 }
+      if (cameraPassMask) s.filterMembershipMask = cameraPassMask
+      shapes.set(key, s)
+    }
+    return s
+  }
+  function boxShape(key, w, h, d) {
+    let s = shapes.get(key)
+    if (!s) {
+      s = new PhysicsShapeBox(Vector3.Zero(), Quaternion.Identity(), new Vector3(w, h, d), scene)
+      s.material = { friction: 0.5, restitution: 0 }
+      if (cameraPassMask) s.filterMembershipMask = cameraPassMask
+      shapes.set(key, s)
+    }
+    return s
+  }
+
+  // ── laying a chunk out ──
+  // A record per thing that grows: where, how turned and sized (its matrix,
+  // made once), what draws it (kind, variant - or glb index), and for the
+  // near set its name and body.
+  function record(out, kind, v, x, y, z, yaw, s, tilt, extra = {}) {
+    Quaternion.RotationYawPitchRollToRef(yaw, tilt?.[0] ?? 0, tilt?.[1] ?? 0, TMP_Q)
+    TMP_S.set(s, s, s)
+    TMP_T.set(x, y, z)
+    Matrix.ComposeToRef(TMP_S, TMP_Q, TMP_T, TMP_M)
+    const m = new Float32Array(16)
+    TMP_M.copyToArray(m)
+    out.push({ kind, v, x, y, z, yaw, s, tilt, m, near: null, ...extra })
+  }
+
+  function ground(x, z) {
+    const g = drawnHeight(x, z, step)
+    const gx = drawnHeight(x + 1.5, z, step), gz = drawnHeight(x, z + 1.5, step)
+    return { g, slope: Math.hypot(gx - g, gz - g) / 1.5 }
+  }
+
+  // far from spawn the land is dying: dead snags creep into the woods (as
+  // the old forest's dead trees did, from 4000 out)
+  const deadShare = (x, z) => Math.min(0.3, Math.max(0, (Math.hypot(x - SPAWN_X, z - SPAWN_Z) - 4000) / 9000)) + 0.012
+
+  // the giants standing in or just beside the chunk being laid out - nothing
+  // else grows inside one's trunk and roots
+  let giants = []
+  const underGiant = (x, z) => giants.some(a => (x - a.x) ** 2 + (z - a.z) ** 2 < GIANT_CLEAR * GIANT_CLEAR)
+
+  function* layOut(ox, oz, out) {
+    giants = ancientTreesIn(ox - GIANT_CLEAR, oz - GIANT_CLEAR, CHUNK + GIANT_CLEAR * 2)
+    const c = TREE_CELL
+    const i0 = Math.ceil(ox / c), i1 = Math.floor((ox + CHUNK - 1e-6) / c)
+    const j0 = Math.ceil(oz / c), j1 = Math.floor((oz + CHUNK - 1e-6) / c)
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) tree(i, j, out)
+      yield
+    }
+    if (undergrowth) {
+      const b = BUSH_CELL
+      const bi0 = Math.ceil(ox / b), bi1 = Math.floor((ox + CHUNK - 1e-6) / b)
+      const bj0 = Math.ceil(oz / b), bj1 = Math.floor((oz + CHUNK - 1e-6) / b)
+      for (let j = bj0; j <= bj1; j++) {
+        for (let i = bi0; i <= bi1; i++) bush(i, j, out)
+        if ((j & 3) === 0) yield
+      }
+    }
+    for (const a of ancientTreesIn(ox, oz, CHUNK)) ancient(a, out)
+    if (shaftBatch) {
+      const sc = SHAFT_CELL
+      for (let j = Math.ceil(oz / sc); j <= Math.floor((oz + CHUNK - 1e-6) / sc); j++)
+        for (let i = Math.ceil(ox / sc); i <= Math.floor((ox + CHUNK - 1e-6) / sc); i++) shaft(i, j, out)
+    }
+  }
+
+  // a shaft where the canopy is broken - partway into the woods, or at a
+  // glade's edge - never out in the open or in the darkest heart of them
+  function shaft(i, j, out) {
+    const sc = SHAFT_CELL
+    const x = (i + 0.15 + hash(i, j, 301) * 0.7) * sc
+    const z = (j + 0.15 + hash(i, j, 302) * 0.7) * sc
+    const d = forestDensity(x, z)
+    if (d < 0.32 || d > 0.9) return
+    if (hash(i, j, 303) > 0.2) return
+    if (roadDistance(x, z) < ROAD_CLEAR) return
+    shaftAt(out, x, z, 2.4 + hash(i, j, 304) * 2.8, 24 + hash(i, j, 305) * 12)
+  }
+  function shaftAt(out, x, z, width, length) {
+    const g = drawnHeight(x, z, step)
+    if (g < WATER_LEVEL + 1) return
+    TMP_S.set(width, length, 1)
+    TMP_T.set(x, g - 0.4, z)
+    Matrix.ComposeToRef(TMP_S, ID_Q, TMP_T, TMP_M)
+    const m = new Float32Array(16)
+    TMP_M.copyToArray(m)
+    out.push({ kind: 'shaft', x, y: g, z, m, near: null })
+  }
+
+  function tree(i, j, out) {
+    const c = TREE_CELL
+    const x = (i + 0.1 + hash(i, j, 101) * 0.8) * c
+    const z = (j + 0.1 + hash(i, j, 102) * 0.8) * c
+    const dens = forestDensity(x, z) * densityScale
+    if (dens < 0.015) return lone(i, j, x, z, out)
+    const roll = hash(i, j, 104)
+    // the cheapest test first - most cells of thin woods end here
+    if (roll > dens * DENSITY) return
+    const { g, slope } = ground(x, z)
+    if (g < WATER_LEVEL + 1.5) return
+    const w = speciesAt(x, z, g)
+    let kind = pickSpecies(w, hash(i, j, 103))
+    if (roll > dens * DENSITY * KINDS[kind].keep) return
+    if (slope > (kind === 'spruce' ? 0.6 : 0.45)) return
+    const rd = roadDistance(x, z)
+    if (rd < ROAD_CLEAR) return
+    if (rd < ROAD_VERGE && hash(i, j, 105) > 0.3 + 0.7 * (rd - ROAD_CLEAR) / (ROAD_VERGE - ROAD_CLEAR)) return
+    if (inRiverChannel(x, z, 4)) return
+    if (inSiteFootprint(x, z, 6)) return
+    if (giants.length && underGiant(x, z)) return
+
+    const yaw = hash(i, j, 106) * Math.PI * 2
+    const tilt = [(hash(i, j, 107) - 0.5) * 0.06, (hash(i, j, 108) - 0.5) * 0.06]
+    // a dead snag now and then (more the further out), from the host's glbs
+    const deadRoll = hash(i, j, 109)
+    if ((glbs[1] || glbs[2]) && (deadRoll < deadShare(x, z) || (getMountainFactor(x, z) > 0.4 && deadRoll < 0.25))) {
+      const gi = glbs[1] && (!glbs[2] || hash(i, j, 110) < 0.5) ? 1 : 2
+      const G = glbs[gi]
+      const s = 0.85 + hash(i, j, 111) * 0.5
+      record(out, 'glb', gi, x, g + G.groundOffset * s - 0.3, z, yaw, s, null, { tree: true, trunkR: 0.35 * s })
+      return
+    }
+    const spec = KINDS[kind]
+    const v = Math.floor(hash(i, j, 112) * spec.variants) % spec.variants
+    const info = kinds[kind][v].info
+    // younger and smaller at the woods' edge, older in the heart
+    const age = 0.82 + dens * 0.25
+    const s = (spec.scale[0] + hash(i, j, 113) * (spec.scale[1] - spec.scale[0])) * age
+    const sink = slope * info.trunkR * s * 1.4 + 0.08
+    record(out, kind, v, x, g - sink, z, yaw, s, tilt, { tree: true, trunkR: info.trunkR * s * 1.1 })
+
+    if (!undergrowth) return
+    // the forest floor round it
+    const u = hash(i, j, 114)
+    if (dens > 0.42 && u < 0.55 && rd > ROAD_CLEAR + 6) {
+      const n = u < 0.25 ? 2 : 1
+      for (let k = 0; k < n; k++) {
+        const a = hash(i, j, 120 + k) * Math.PI * 2, d = 2.2 + hash(i, j, 122 + k) * 3
+        const fx = x + Math.cos(a) * d, fz = z + Math.sin(a) * d
+        const fg = drawnHeight(fx, fz, step)
+        if (fg < WATER_LEVEL + 1) continue
+        record(out, 'fern', Math.floor(hash(i, j, 124 + k) * 3) % 3, fx, fg - 0.05, fz, hash(i, j, 126 + k) * 6.283, 0.8 + hash(i, j, 128 + k) * 0.6, null)
+      }
+    } else if (dens > 0.5 && u > 0.955 && rd > ROAD_CLEAR + 8 && !inRiverChannel(x, z, 12)) {
+      // a fallen log or a stump beside it
+      const a = hash(i, j, 130) * Math.PI * 2
+      const lx = x + Math.cos(a) * 4.2, lz = z + Math.sin(a) * 4.2
+      const lg = ground(lx, lz)
+      if (lg.slope > 0.3 || inSiteFootprint(lx, lz, 5)) return
+      if (u > 0.975) {
+        const lv = Math.floor(hash(i, j, 131) * 3) % 3
+        const L = kinds.log[lv].info
+        record(out, 'log', lv, lx, lg.g - 0.12 - lg.slope * L.length * 0.3, lz, hash(i, j, 132) * Math.PI * 2, 1, null,
+          { body: { box: true, key: `log${lv}`, w: L.length * 0.92, h: L.trunkR * 1.7, d: L.trunkR * 1.7, y: L.trunkR * 0.82 } })
+      } else {
+        const sv = Math.floor(hash(i, j, 133) * 2) % 2
+        const S = kinds.stump[sv].info
+        record(out, 'stump', sv, lx, lg.g - 0.1, lz, hash(i, j, 134) * Math.PI * 2, 1, null,
+          { body: { cyl: true, r: S.trunkR * 1.1, h: 2, top: S.height } })
+      }
+    }
+  }
+
+  // a lone tree out in the open - the host's own healthy tree, or an oak
+  function lone(i, j, x, z, out) {
+    if (hash(i, j, 140) > 0.0045 * densityScale) return
+    const dHub = Math.hypot(x - SPAWN_X, z - SPAWN_Z)
+    if (dHub < 380) return
+    if (keepClearFactor(x, z) < 0.6) return
+    if (clearingAt(x, z) > 0.2) return
+    if (foliageSuppression(x, z, 'tree') > 0.4) return
+    if (roadDistance(x, z) < ROAD_CLEAR + 4) return
+    if (inRiverChannel(x, z, 6) || inSiteFootprint(x, z, 8)) return
+    const { g, slope } = ground(x, z)
+    if (g < WATER_LEVEL + 2 || slope > 0.35) return
+    const yaw = hash(i, j, 141) * Math.PI * 2
+    const G = glbs[GLB_LONE]
+    if (G && hash(i, j, 142) < 0.6) {
+      const s = 0.9 + hash(i, j, 143) * 0.45
+      record(out, 'glb', GLB_LONE, x, g + G.groundOffset * s - 0.4, z, yaw, s, null, { tree: true, trunkR: 0.5 * s })
+    } else {
+      const v = Math.floor(hash(i, j, 144) * 4) % 4
+      const info = kinds.oak[v].info
+      const s = 1.1 + hash(i, j, 145) * 0.3
+      record(out, 'oak', v, x, g - slope * info.trunkR * s * 1.4 - 0.08, z, yaw, s, null, { tree: true, trunkR: info.trunkR * s * 1.1 })
+    }
+  }
+
+  function bush(i, j, out) {
+    const b = BUSH_CELL
+    const x = (i + 0.15 + hash(i, j, 201) * 0.7) * b
+    const z = (j + 0.15 + hash(i, j, 202) * 0.7) * b
+    const d = forestDensity(x, z) * densityScale
+    if (d < 0.06) return
+    // thickest along the woods' edge, a scatter under the canopy
+    const p = 4 * d * (1 - d) * 0.32 + d * 0.05
+    if (hash(i, j, 203) > p) return
+    const { g, slope } = ground(x, z)
+    if (g < WATER_LEVEL + 1 || slope > 0.55) return
+    if (roadDistance(x, z) < ROAD_CLEAR - 1) return
+    if (inRiverChannel(x, z, 3) || inSiteFootprint(x, z, 4)) return
+    const v = Math.floor(hash(i, j, 204) * KINDS.bush.variants) % KINDS.bush.variants
+    record(out, 'bush', v, x, g - 0.15, z, hash(i, j, 205) * Math.PI * 2, 0.75 + hash(i, j, 206) * 0.6, null)
+  }
+
+  // forestmap.js has already made sure a giant can stand where it is listed
+  function ancient(a, out) {
+    const { g, slope } = ground(a.x, a.z)
+    const v = a.seed % KINDS.elder.variants
+    const info = kinds.elder[v].info
+    const s = 0.95 + (a.seed % 100) / 100 * 0.15
+    record(out, 'elder', v, a.x, g - 1.0 - slope * info.trunkR * s, a.z, (a.seed % 628) / 100, s, null,
+      { tree: true, trunkR: info.trunkR * s * 1.05, bodyH: 16 })
+    // light falling past the giant's crown
+    if (shaftBatch) for (let k = 0; k < 3; k++) {
+      const ang = (a.seed % 360) / 57.3 + k * 2.1
+      const r = info.crownR * s * (0.75 + k * 0.1)
+      shaftAt(out, a.x + Math.cos(ang) * r, a.z + Math.sin(ang) * r, 4 + k, 34 + k * 4)
+    }
+  }
+
+  // ── the near set ──
+  let nearCount = 0, bodyCount = 0
+  function makeNear(rec) {
+    const near = { inst: null, body: null, node: null }
+    if (rec.tree) {
+      const source = rec.kind === 'glb' ? glbs[rec.v]?.master : kinds[rec.kind][rec.v].source
+      if (source) {
+        const inst = source.createInstance(`t${Math.round(rec.x)}_${Math.round(rec.z)}`)
+        inst.position.set(rec.x, rec.y, rec.z)
+        inst.rotationQuaternion = Quaternion.RotationYawPitchRoll(rec.yaw, rec.tilt?.[0] ?? 0, rec.tilt?.[1] ?? 0)
+        inst.scaling.setAll(rec.s)
+        inst.isPickable = false
+        inst.freezeWorldMatrix()
+        near.inst = inst
+      }
+    }
+    if (bodiesOn) {
+      let shape = null, y = rec.y, yaw = 0
+      if (rec.tree) {
+        const h = rec.bodyH ?? TRUNK_BODY_H
+        shape = cylinderShape(rec.trunkR, h)
+        y = rec.y + h / 2 - TRUNK_SINK
+      } else if (rec.body?.cyl) {
+        shape = cylinderShape(rec.body.r, rec.body.h)
+        y = rec.y + rec.body.top - rec.body.h / 2
+      } else if (rec.body?.box) {
+        shape = boxShape(rec.body.key, rec.body.w, rec.body.h, rec.body.d)
+        y = rec.y + rec.body.y
+        yaw = rec.yaw
+      }
+      if (shape) {
+        const node = new TransformNode('infterrain_woodbody', scene)
+        node.position.set(rec.x, y, rec.z)
+        if (yaw) node.rotationQuaternion = Quaternion.RotationAxis(UP, yaw)
+        node.computeWorldMatrix(true)
+        const body = new PhysicsBody(node, PhysicsMotionType.STATIC, false, scene)
+        body.shape = shape
+        near.body = body
+        near.node = node
+        bodyCount++
+      }
+    }
+    rec.near = near
+    nearCount++
+  }
+  function dropNear(rec) {
+    const n = rec.near
+    if (!n) return
+    n.inst?.dispose()
+    if (n.body) { n.body.dispose(); bodyCount-- }
+    n.node?.dispose()
+    rec.near = null
+    nearCount--
+  }
+  // only things worth a body or a name come near: trees, logs, stumps
+  const wantsNear = rec => rec.tree || rec.body
+
+  // ── streaming ──
+  const chunks = new Map()   // key -> { ox, oz, items, gen, done }
+  const queue = []
+  let batchesDirty = true
+  function update(cx0, cz0) {
+    for (const [key, ch] of chunks) {
       const [cx, cz] = key.split(',').map(Number)
       if (Math.abs(cx - cx0) > UNLOAD_R || Math.abs(cz - cz0) > UNLOAD_R) {
-        insts.forEach(i => i.dispose())
-        treeChunks.delete(key)
+        for (const rec of ch.items) if (rec.near) dropNear(rec)
+        ch.items.length = 0
+        chunks.delete(key)
+        batchesDirty = true
       }
     }
-    for (let dz = -VIEW_R; dz <= VIEW_R; dz++) {
+    queue.length = 0
+    for (let dz = -VIEW_R; dz <= VIEW_R; dz++)
       for (let dx = -VIEW_R; dx <= VIEW_R; dx++) {
         const key = `${cx0 + dx},${cz0 + dz}`
-        if (!treeChunks.has(key) && !buildQueue.some(q => q.key === key)) {
-          enqueue(key, (cx0 + dx) * CHUNK_SIZE, (cz0 + dz) * CHUNK_SIZE, dx*dx + dz*dz)
+        const ch = chunks.get(key)
+        if (!ch || !ch.done) queue.push({ key, ox: (cx0 + dx) * CHUNK, oz: (cz0 + dz) * CHUNK, d: dx * dx + dz * dz })
+      }
+    queue.sort((a, b) => a.d - b.d)
+  }
+
+  // ── refilling the batches ──
+  const allBatches = () => {
+    const list = []
+    for (const variants of Object.values(kinds)) for (const v of variants) list.push(...v.lods)
+    for (const G of glbs) if (G) list.push(G.batch)
+    if (shaftBatch) list.push(shaftBatch)
+    return list
+  }
+  const batches = allBatches()
+  const drawn = { lod0: 0, lod1: 0, lod2: 0 }
+  function refill(cx, cz) {
+    for (const b of batches) b.count = 0
+    drawn.lod0 = drawn.lod1 = drawn.lod2 = 0
+    for (const ch of chunks.values()) {
+      for (const rec of ch.items) {
+        if (rec.near?.inst) continue
+        const dx = rec.x - cx, dz = rec.z - cz
+        const d2 = dx * dx + dz * dz
+        if (rec.kind === 'shaft') {
+          if (d2 < SHAFT_FAR * SHAFT_FAR) shaftBatch.push(rec.m)
+          continue
+        }
+        if (rec.kind === 'glb') {
+          const G = glbs[rec.v]
+          if (d2 < G.lods[0] * G.lods[0]) { G.batch.push(rec.m); drawn.lod0++ }
+          continue
+        }
+        const spec = KINDS[rec.kind]
+        const L = spec.lods
+        const lods = kinds[rec.kind][rec.v].lods
+        if (d2 < L[0] * L[0]) { lods[0].push(rec.m); drawn.lod0++ }
+        else if (L.length > 1 && d2 < L[1] * L[1]) { lods[1].push(rec.m); drawn.lod1++ }
+        else if (spec.far) { lods[2].push(rec.m); drawn.lod2++ }
+      }
+    }
+    for (const b of batches) b.upload()
+  }
+
+  // ── the woods' air ──
+  const air = ambience ? createForestAir(scene) : null
+
+  // ── every frame ──
+  const stats = {
+    chunks: 0, items: 0, near: 0, bodies: 0, drawn,
+    buildMsLast: 0, buildMsMax: 0, refillMs: 0, setupMs: 0, queue: 0,
+  }
+  let prevCX = null, prevCZ = null
+  let lastRefill = { x: Infinity, z: Infinity, frame: -1000 }
+  let lastNear = { x: Infinity, z: Infinity }
+  let frame = 0
+  let building = null   // { key, gen, ch }
+  const BUILD_BUDGET = 3
+  const NEAR_BUDGET = 2.5
+
+  const focusOf = cam => {
+    if (focus) return focus()
+    if (cam.getClassName?.() === 'ArcRotateCamera' && cam.target) return cam.target
+    return cam.position
+  }
+
+  // Never let the forest stop the host's frames: an exception out of an
+  // onBeforeRender observer aborts scene.render(), and Babylon's render loop
+  // then never queues another frame - the whole game freezes. A chunk whose
+  // layout throws is closed as it stands, and the error said once a second
+  let lastError = 0
+  const obs = scene.onBeforeRenderObservable.add(() => {
+    try {
+      tick()
+    } catch (err) {
+      if (building) { building.ch.done = true; building = null }
+      const now = performance.now()
+      if (now - lastError > 1000) { lastError = now; console.error(`${LOG} forest:`, err) }
+    }
+  })
+  function tick() {
+    const cam = scene.activeCamera
+    if (!cam) return
+    frame++
+    const cpos = cam.position
+    const cx = Math.floor(cpos.x / CHUNK), cz = Math.floor(cpos.z / CHUNK)
+    if (cx !== prevCX || cz !== prevCZ) {
+      prevCX = cx; prevCZ = cz
+      update(cx, cz)
+      building = null
+    }
+
+    // lay chunks out, nearest first, a few milliseconds a frame
+    const tb = performance.now()
+    while (performance.now() - tb < BUILD_BUDGET) {
+      if (!building) {
+        const next = queue.shift()
+        if (!next) break
+        let ch = chunks.get(next.key)
+        if (ch?.done) continue
+        if (!ch) { ch = { ox: next.ox, oz: next.oz, items: [], done: false }; chunks.set(next.key, ch) }
+        ch.items.length = 0
+        building = { key: next.key, ch, gen: layOut(next.ox, next.oz, ch.items), t: 0 }
+      }
+      const s0 = performance.now()
+      const r = building.gen.next()
+      building.t += performance.now() - s0
+      if (r.done) {
+        building.ch.done = true
+        stats.buildMsLast = building.t
+        stats.buildMsMax = Math.max(stats.buildMsMax, building.t)
+        building = null
+        batchesDirty = true
+      }
+    }
+
+    // the real trees and bodies round the focus
+    const f = focusOf(cam)
+    if (frame % 4 === 0 && (batchesDirty || Math.hypot(f.x - lastNear.x, f.z - lastNear.z) > 2.5)) {
+      lastNear = { x: f.x, z: f.z }
+      const tn = performance.now()
+      const addR2 = NEAR_R * NEAR_R, dropR2 = (NEAR_R + NEAR_SLACK) ** 2
+      const want = []
+      let changed = false
+      for (const ch of chunks.values()) {
+        if (!ch.done) continue
+        if (ch.ox > f.x + NEAR_R + NEAR_SLACK || ch.ox + CHUNK < f.x - NEAR_R - NEAR_SLACK ||
+            ch.oz > f.z + NEAR_R + NEAR_SLACK || ch.oz + CHUNK < f.z - NEAR_R - NEAR_SLACK) {
+          for (const rec of ch.items) if (rec.near) { dropNear(rec); changed = true }
+          continue
+        }
+        for (const rec of ch.items) {
+          if (!wantsNear(rec)) continue
+          const dx = rec.x - f.x, dz = rec.z - f.z
+          const d2 = dx * dx + dz * dz
+          if (rec.near) { if (d2 > dropR2) { dropNear(rec); changed = true } }
+          else if (d2 < addR2) want.push([d2, rec])
         }
       }
+      // nearest first, so a teleport puts the trees you are standing among
+      // right first
+      want.sort((a, b) => a[0] - b[0])
+      for (const [, rec] of want) {
+        if (performance.now() - tn > NEAR_BUDGET) { lastNear = { x: Infinity, z: Infinity }; break }
+        makeNear(rec)
+        changed = true
+      }
+      if (changed) batchesDirty = true
+    }
+
+    // refill the batches when anything changed, the camera has moved on, or
+    // now and then anyway
+    const moved = Math.hypot(cpos.x - lastRefill.x, cpos.z - lastRefill.z)
+    if (batchesDirty || moved > 6 || frame - lastRefill.frame > 30) {
+      const tr = performance.now()
+      refill(cpos.x, cpos.z)
+      stats.refillMs = performance.now() - tr
+      lastRefill = { x: cpos.x, z: cpos.z, frame }
+      batchesDirty = false
+    }
+
+    if (air && frame % 15 === 0) {
+      air.update(cpos.x, cpos.z)
+      // the nearest giant gets its spores
+      let giant = null, best = GIANT_AIR_R * GIANT_AIR_R
+      for (const ch of chunks.values()) for (const rec of ch.items) {
+        if (rec.kind !== 'elder') continue
+        const d2 = (rec.x - cpos.x) ** 2 + (rec.z - cpos.z) ** 2
+        if (d2 < best) { best = d2; giant = rec }
+      }
+      air.giant(giant ? { x: giant.x, y: giant.y + kinds.elder[giant.v].info.height * giant.s * 0.62, z: giant.z, r: kinds.elder[giant.v].info.crownR * giant.s } : null)
+    }
+    if (air) air.follow(cpos)
+
+    stats.chunks = chunks.size
+    stats.near = nearCount
+    stats.bodies = bodyCount
+    stats.queue = queue.length + (building ? 1 : 0)
+    if (frame % 30 === 0) {
+      let n = 0
+      for (const ch of chunks.values()) n += ch.items.length
+      stats.items = n
     }
   }
 
-  update(SPAWN_X, SPAWN_Z)
+  stats.setupMs = performance.now() - t0
 
-  let prevCX = null, prevCZ = null
-  scene.onBeforeRenderObservable.add(() => {
-    if (!scene.activeCamera) return
-    for (let i = 0; i < QUEUE_BATCH && buildQueue.length; i++) {
-      const { key, ox, oz } = buildQueue.shift()
-      if (!treeChunks.has(key)) treeChunks.set(key, spawnChunkTrees(masters, ox, oz, verts))
+  return {
+    stats,
+    chunks,
+    /** Every thing growing within r of (x, z): { kind, x, y, z, s } - for a host's map or quests. */
+    near(x, z, r) {
+      const out = []
+      for (const ch of chunks.values()) for (const rec of ch.items) {
+        if (rec.kind === 'shaft') continue
+        if (Math.hypot(rec.x - x, rec.z - z) < r) out.push({ kind: rec.kind === 'glb' ? `glb${rec.v}` : rec.kind, x: rec.x, y: rec.y, z: rec.z, s: rec.s })
+      }
+      return out
+    },
+    dispose() {
+      scene.onBeforeRenderObservable.remove(obs)
+      for (const ch of chunks.values()) for (const rec of ch.items) if (rec.near) dropNear(rec)
+      chunks.clear()
+      for (const b of batches) b.mesh.dispose()
+      for (const variants of Object.values(kinds)) for (const v of variants) v.source?.dispose()
+      for (const G of glbs) G?.master.dispose()
+      for (const s of shapes.values()) s.dispose()
+      shapes.clear()
+      photos.forests.delete(mats)
+      for (const m of Object.values(mats)) disposeFoliagePhoto(m)
+      for (const m of Object.values(mats)) m.dispose()
+      shaftBatch?.mesh.material?.dispose()
+      air?.dispose()
+    },
+  }
+}
+
+// ── the woods' air ──────────────────────────────────────────────────────────
+// Leaves coming down through the canopy round the camera - green, or gold in
+// a turned grove - and motes of pollen drifting in the light, both as thick
+// as the woods are where you stand and only in daylight. Out in the open
+// there are none.
+function leafTexture(scene) {
+  const t = new DynamicTexture('infterrain_leaf', { width: 32, height: 32 }, scene, false)
+  const c = t.getContext()
+  c.clearRect(0, 0, 32, 32)
+  c.fillStyle = 'rgba(255,255,255,1)'
+  c.beginPath()
+  c.moveTo(16, 2)
+  c.bezierCurveTo(28, 10, 26, 24, 16, 30)
+  c.bezierCurveTo(6, 24, 4, 10, 16, 2)
+  c.fill()
+  c.strokeStyle = 'rgba(150,150,150,0.8)'
+  c.lineWidth = 1.2
+  c.beginPath(); c.moveTo(16, 4); c.lineTo(16, 28); c.stroke()
+  t.update()
+  t.hasAlpha = true
+  return t
+}
+function moteTexture(scene) {
+  const t = new DynamicTexture('infterrain_mote', { width: 32, height: 32 }, scene, false)
+  const c = t.getContext()
+  const g = c.createRadialGradient(16, 16, 0, 16, 16, 16)
+  g.addColorStop(0, 'rgba(255,255,255,1)')
+  g.addColorStop(0.25, 'rgba(255,255,255,0.45)')
+  g.addColorStop(1, 'rgba(255,255,255,0)')
+  c.fillStyle = g
+  c.fillRect(0, 0, 32, 32)
+  t.update()
+  t.hasAlpha = true
+  return t
+}
+
+export function createForestAir(scene) {
+  const leafTex = leafTexture(scene)
+  const moteTex = moteTexture(scene)
+  const emitter = new Vector3()
+  const leaves = new ParticleSystem('infterrain_woods_leaves', 220, scene)
+  leaves.particleTexture = leafTex
+  leaves.emitter = emitter
+  leaves.minEmitBox = new Vector3(-26, 5, -26)
+  leaves.maxEmitBox = new Vector3(26, 13, 26)
+  leaves.minSize = 0.14; leaves.maxSize = 0.26
+  leaves.minLifeTime = 6; leaves.maxLifeTime = 10
+  leaves.direction1 = new Vector3(-0.4, -0.6, -0.2)
+  leaves.direction2 = new Vector3(0.6, -0.9, 0.9)
+  leaves.minEmitPower = 0.3; leaves.maxEmitPower = 0.7
+  leaves.gravity = new Vector3(0.12, -0.18, 0.3)
+  leaves.minAngularSpeed = -2.6; leaves.maxAngularSpeed = 2.6
+  leaves.blendMode = ParticleSystem.BLENDMODE_STANDARD
+  leaves.updateSpeed = 0.016
+  leaves.emitRate = 0
+
+  const motes = new ParticleSystem('infterrain_woods_motes', 160, scene)
+  motes.particleTexture = moteTex
+  motes.emitter = emitter
+  motes.minEmitBox = new Vector3(-20, 0.5, -20)
+  motes.maxEmitBox = new Vector3(20, 6, 20)
+  motes.minSize = 0.04; motes.maxSize = 0.1
+  motes.minLifeTime = 4; motes.maxLifeTime = 8
+  motes.direction1 = new Vector3(-0.1, -0.03, -0.1)
+  motes.direction2 = new Vector3(0.1, 0.08, 0.1)
+  motes.minEmitPower = 0.05; motes.maxEmitPower = 0.2
+  motes.gravity = new Vector3(0, 0.01, 0)
+  motes.color1 = new Color4(1.0, 0.95, 0.7, 0.8)
+  motes.color2 = new Color4(0.9, 1.0, 0.75, 0.6)
+  motes.colorDead = new Color4(1, 1, 0.8, 0)
+  motes.blendMode = ParticleSystem.BLENDMODE_ADD
+  motes.updateSpeed = 0.016
+  motes.emitRate = 0
+
+  // round the nearest ancient tree: golden spores rising slowly off its crown -
+  // brighter and thicker at night
+  const sporeAt = new Vector3()
+  const spores = new ParticleSystem('infterrain_woods_spores', 140, scene)
+  spores.particleTexture = moteTex
+  spores.emitter = sporeAt
+  spores.minSize = 0.08; spores.maxSize = 0.2
+  spores.minLifeTime = 5; spores.maxLifeTime = 9
+  spores.direction1 = new Vector3(-0.15, 0.05, -0.15)
+  spores.direction2 = new Vector3(0.15, 0.3, 0.15)
+  spores.minEmitPower = 0.1; spores.maxEmitPower = 0.35
+  spores.gravity = new Vector3(0, 0.03, 0)
+  spores.color1 = new Color4(1.0, 0.86, 0.42, 0.9)
+  spores.color2 = new Color4(0.85, 1.0, 0.55, 0.7)
+  spores.colorDead = new Color4(1, 0.8, 0.4, 0)
+  spores.blendMode = ParticleSystem.BLENDMODE_ADD
+  spores.updateSpeed = 0.016
+  spores.emitRate = 0
+
+  const systems = [leaves, motes, spores]
+  const running = new Set()
+  const setRate = (ps, rate) => {
+    ps.emitRate = rate
+    if (rate > 0.3 && !running.has(ps)) { ps.start(); running.add(ps) }
+    else if (rate <= 0.3 && running.has(ps) && ps.getActiveCount() === 0) { ps.stop(); running.delete(ps) }
+  }
+  // daylight from the host's own sun: the brightest DirectionalLight's strength
+  const daylight = () => {
+    let best = 0
+    for (const l of scene.lights) {
+      if (!l.isEnabled() || l.getClassName?.() !== 'DirectionalLight') continue
+      const d = l.diffuse
+      best = Math.max(best, l.intensity * (d.r * 0.3 + d.g * 0.55 + d.b * 0.15))
     }
-    const { x, z } = scene.activeCamera.position
-    const cx = Math.floor(x / CHUNK_SIZE)
-    const cz = Math.floor(z / CHUNK_SIZE)
-    if (cx !== prevCX || cz !== prevCZ) {
-      prevCX = cx; prevCZ = cz
-      update(x, z)
-    }
-  })
+    return Math.min(1, best / 0.35)
+  }
+  let lastDay = 1
+  return {
+    follow(p) { emitter.set(p.x, p.y - 1.5, p.z) },
+    update(x, z) {
+      const d = forestDensity(x, z)
+      const woods = Math.max(0, (d - 0.25) / 0.6)
+      const day = daylight()
+      const turned = autumnAt(x, z)
+      // green and olive, or gold and rust in a turned grove
+      leaves.color1 = turned > 0.3 ? new Color4(0.85, 0.52, 0.1, 1) : new Color4(0.42, 0.56, 0.16, 1)
+      leaves.color2 = turned > 0.3 ? new Color4(0.7, 0.24, 0.06, 1) : new Color4(0.28, 0.38, 0.1, 1)
+      leaves.colorDead = turned > 0.3 ? new Color4(0.5, 0.25, 0.06, 0) : new Color4(0.24, 0.3, 0.1, 0)
+      setRate(leaves, Math.min(1, woods) * (6 + turned * 14) * Math.max(0.25, day))
+      setRate(motes, Math.min(1, woods) * 16 * day)
+      lastDay = day
+    },
+    giant(g) {
+      if (!g) { setRate(spores, 0); return }
+      sporeAt.set(g.x, g.y, g.z)
+      spores.minEmitBox = new Vector3(-g.r * 0.75, -g.r * 0.45, -g.r * 0.75)
+      spores.maxEmitBox = new Vector3(g.r * 0.75, g.r * 0.25, g.r * 0.75)
+      setRate(spores, 9 + (1 - lastDay) * 14)
+    },
+    dispose() {
+      for (const ps of systems) ps.dispose(false)
+      leafTex.dispose()
+      moteTex.dispose()
+    },
+  }
 }

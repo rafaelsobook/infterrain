@@ -4,6 +4,7 @@ import { sampleTerrainSurfaceHeight } from './terrain'
 import { foliageSuppression } from './biomes'
 import { inSiteFootprint } from './sites'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
+import { setBushTexture, setTreeTexture } from './forest'
 
 const CHUNK_SIZE = 256
 
@@ -210,10 +211,29 @@ function spawnChunkGrass(masters, ox, oz, verts) {
 // actual rendered terrain instead of the idealized (unrendered) curve.
 // options.windFar — beyond this distance from the camera grass stops swaying
 // (default 300).
+//
+// THE FOREST'S BUSHES (forest.js - the round low-poly ones, not grass cards)
+// can be made of a leaf picture instead of plain green, from here too: an
+// entry { bushTexturePath, bushTextureScale?, bushTextureCrop? } in `types`
+// (it isn't a grass type - nothing grows from it), or options.bushTexturePath.
+// See forest.js's setBushTexture. Works whether the forest is grown yet or not.
+// { treeTexturePath, treeTextureScale? } does the same for the trees' crowns
+// (setTreeTexture) - though createOpenWorld's options.treeTexturePath is its home.
 export async function createOpenWorldGrass(scene, types, options = {}) {
   const { viewRadius = 1, unloadRadius, verts = 17, windFar = 300 } = options
   const VIEW_R   = viewRadius
   const UNLOAD_R = unloadRadius ?? (viewRadius + 1)
+
+  const bush = types.find(t => t?.bushTexturePath) ?? (options.bushTexturePath ? options : null)
+  if (bush) {
+    setBushTexture(scene, bush.bushTexturePath, {
+      ...(bush.bushTextureScale != null ? { scale: bush.bushTextureScale } : {}),
+      ...(bush.bushTextureCrop ? { crop: bush.bushTextureCrop } : {}),
+    })
+  }
+  const tree = types.find(t => t?.treeTexturePath) ?? (options.treeTexturePath ? options : null)
+  if (tree) setTreeTexture(scene, tree.treeTexturePath, tree.treeTextureScale != null ? { scale: tree.treeTextureScale } : {})
+  types = types.filter(t => t?.texturePath)
 
   const masters    = types.map((t, i) => buildGrassMaster(scene, t, i))
   masters.forEach(({ master }) => master.material.setFloat('uWindFar', windFar))

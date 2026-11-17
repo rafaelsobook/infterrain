@@ -2,7 +2,7 @@ import { runPreloads } from './preload'
 import { createInfiniteTerrain } from './terrain'
 import { createWater } from './water'
 import { createRiver } from './rivermesh'
-import { createForest, DEFAULT_TREE_PATHS, DEFAULT_FAKE_TREE_PATH } from './forest'
+import { createForest, setBushTexture, setTreeTexture, DEFAULT_TREE_PATHS, DEFAULT_FAKE_TREE_PATH } from './forest'
 import { createStatsUI } from './statsUI'
 import { createWorldFeatures } from './features'
 import { setKeepClear } from './keepclear'
@@ -28,10 +28,22 @@ const log = (...args) => { if (DEBUG) console.log(...args) }
 // Make sure your scene has fogMode, fogColor, fogStart, fogEnd set before calling,
 // otherwise the terrain shader will default to no fog.
 // treePaths: array of 3 glb paths — [healthyTree, deadTreeVariantA, deadTreeVariantB].
-// fakeTreePath: cutout image used for the billboard impostor trees.
-// Both default to infterrain's bundled assets if omitted.
+// The forest itself is infterrain's own trees (forest.js); the healthy glb
+// grows as the lone tree out in a meadow, the dead ones as snags far out.
+// fakeTreePath: still accepted, no longer drawn - every tree has its own far
+// level of detail now.
+// options.forest: forest.js's own options (density, undergrowth, ambience,
+// focus) - see createForest.
+// options.treeTexturePath: a picture of leaves (a cutout on black is fine) -
+// the trees' crowns are made of it instead of plain colour, its black cut out
+// of their outer leaf layers (forest.js's setTreeTexture; options.treeTexture:
+// its opts).
+// options.bushTexturePath: the same for the bushes (setBushTexture;
+// createOpenWorldGrass takes it too).
 export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fakeTreePath = DEFAULT_FAKE_TREE_PATH, options = {}) {
   const { showStatsUI = false, verts = 17, features = true } = options
+  if (options.treeTexturePath) setTreeTexture(scene, options.treeTexturePath, options.treeTexture ?? {})
+  if (options.bushTexturePath) setBushTexture(scene, options.bushTexturePath, options.bushTexture ?? {})
   log('[infterrain] createOpenWorld: start', { treePaths, fakeTreePath, options })
 
   // the host's own fixed sites, kept clear of biomes and special places -
@@ -79,8 +91,14 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
   }
 
   log('[infterrain] createForest: start')
+  let forest = null
   try {
-    await createForest(scene, treePaths, fakeTreePath, verts)
+    forest = await createForest(scene, treePaths, fakeTreePath, verts, {
+      viewRadius: options.viewRadius ?? 1,
+      physics: options.physics ?? true,
+      cameraPassMask: options.cameraPassMask ?? (1 << 30),
+      ...(options.forest ?? {}),
+    })
     log('[infterrain] createForest: done')
   } catch (err) {
     console.error('[infterrain] createForest: FAILED', err)
@@ -121,7 +139,7 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
   }
 
   log('[infterrain] createOpenWorld: done')
-  return { chunks, mat, river, features: world }
+  return { chunks, mat, river, features: world, forest }
 }
 
 /**
@@ -146,7 +164,8 @@ export function listFeatures(x, z, radius = 1000) {
  * cave behind a falls - by its key (listSites gives the keys): open floor its
  * builder keeps props off, [{ name: 'chest' | 'weapon' | 'patch', x, y, z }],
  * y being that floor - and in a grotto's maze ore spots as well, 'ore0' to
- * 'ore4'. [] for any other kind of place. Pure, like listSites -
+ * 'ore4', a 'tome' at the maze's furthest dead end, and 'blade0'/'blade1'
+ * for weapons struck in its floor. [] for any other kind of place. Pure, like listSites -
  * a game server with no scene can lay out loot with it.
  */
 export function siteStashSpots(key) {
@@ -159,7 +178,10 @@ export { runPreloads }          from './preload'
 export { createInfiniteTerrain, sampleTerrainSurfaceHeight } from './terrain'
 export { createWater }           from './water'
 export { createRiver }           from './rivermesh'
-export { createForest, DEFAULT_TREE_PATHS, DEFAULT_FAKE_TREE_PATH } from './forest'
+export { createForest, setBushTexture, setTreeTexture, DEFAULT_TREE_PATHS, DEFAULT_FAKE_TREE_PATH } from './forest'
+export { setFoliagePhoto, DEFAULT_PHOTO_CROP } from './foliage'
+// where the woods are and what grows in them - pure, like listSites
+export { forestDensity, forestCover, speciesAt, ancientTreesIn } from './forestmap'
 export { createOpenWorldGrass } from './grass'
 export { createMountainsInOpenWorld } from './mountains'
 export { createWorldFeatures } from './features'
@@ -168,7 +190,7 @@ export {
   biomeWeightsAt, dominantBiome, biomeName, wildness, foliageSuppression,
   BIOME_KINDS, BIOME_INFO, BIOME_CELL,
 } from './biomes'
-export { listSites, lidHeightAt, inSiteFootprint, grottoInteriorAt, SITE_KINDS } from './sites'
+export { listSites, lidHeightAt, inSiteFootprint, grottoInteriorAt, siteInteriorAt, SITE_KINDS } from './sites'
 export { DEFAULT_KEEP_CLEAR, setKeepClear } from './keepclear'
 // the road network itself - each road a polyline of {x, z} centreline points
 // out from the spawn - and walking it: the nearest road to a point (which one,
