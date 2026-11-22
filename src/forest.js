@@ -1,7 +1,7 @@
 import {
   Mesh, SceneLoader, Texture, TransformNode, Vector3, Matrix, Quaternion, BoundingInfo,
   PhysicsBody, PhysicsMotionType, PhysicsShapeCylinder, PhysicsShapeBox,
-  ParticleSystem, DynamicTexture, Color4,
+  ParticleSystem, DynamicTexture, Color4, Color3, StandardMaterial, Material, VertexBuffer,
 } from '@babylonjs/core'
 import '@babylonjs/loaders/glTF'
 import { hash } from './noise'
@@ -201,6 +201,115 @@ async function loadGlb(scene, path, tint = 1) {
   return { master, groundOffset: -bb.minimum.y, height: bb.maximum.y - bb.minimum.y, radius: Math.max(bb.extendSize.x, bb.extendSize.z) }
 }
 
+// ── the host's special glb trees (createOpenWorld's specialGlb) ──
+// A glb made of named parts - e.g. "leaves" and "trunk" - each part getting
+// its own picture: entry.meshTextures [{ meshName, texturePath, alpha? }],
+// meshName matched case-insensitively as a piece of the part's name ("leave"
+// finds "leaves"). A part with no entry keeps the glb's own material. The
+// parts are merged into one mesh with a sub-material each, so a special tree
+// still costs one draw call per part for all of them.
+//
+// A picture with an alpha channel (png/webp, unless alpha: false) is cut out
+// where it is see-through. The glb's double-sided parts stay double-sided.
+function specialPartMaterial(scene, name, t, old) {
+  const mat = new StandardMaterial(`infterrain_special_${name}`, scene)
+  const tex = new Texture(t.texturePath, scene)
+  mat.diffuseTexture = tex
+  mat.specularColor = new Color3(0.04, 0.04, 0.04)
+  if (t.alpha ?? /\.(png|webp)(\?|$)/i.test(t.texturePath)) {
+    // with transparencyMode set, StandardMaterial tests alpha after all its
+    // alpha computations - and the picture's alpha only reaches that test
+    // with useAlphaFromDiffuseTexture (without it the see-through texels
+    // drew black). ALPHATEST mode keeps it cut out, never blended
+    tex.hasAlpha = true
+    mat.useAlphaFromDiffuseTexture = true
+    mat.transparencyMode = Material.MATERIAL_ALPHATEST
+    mat.alphaCutOff = t.alphaCutOff ?? 0.4
+  } else {
+    mat.transparencyMode = Material.MATERIAL_OPAQUE
+  }
+  if (old && old.backFaceCulling === false) {
+    mat.backFaceCulling = false
+    mat.twoSidedLighting = true
+  }
+  return mat
+}
+
+// How thick the trunk is where a body goes round it, and where its middle
+// is (a trunk is rarely exactly on the glb's origin): the trunk part's
+// vertices between TRUNK_BAND above its foot - above the flared roots, which
+// are twice as wide - their median distance from the middle, so one branch
+// stub doesn't fatten it. Measured in the glb's world space, the same space
+// the merged master ends up in.
+const TRUNK_BAND = [1, 3]
+function trunkBase(parts) {
+  let minY = Infinity
+  const pts = []
+  for (const m of parts) {
+    const wm = m.computeWorldMatrix(true)
+    const pos = m.getVerticesData(VertexBuffer.PositionKind)
+    if (!pos) continue
+    const v = new Vector3()
+    for (let i = 0; i < pos.length; i += 3) {
+      Vector3.TransformCoordinatesFromFloatsToRef(pos[i], pos[i + 1], pos[i + 2], wm, v)
+      pts.push(v.x, v.y, v.z)
+      if (v.y < minY) minY = v.y
+    }
+  }
+  let sx = 0, sz = 0, n = 0
+  const band = []
+  for (let i = 0; i < pts.length; i += 3) {
+    const h = pts[i + 1] - minY
+    if (h < TRUNK_BAND[0] || h > TRUNK_BAND[1]) continue
+    band.push(pts[i], pts[i + 2])
+    sx += pts[i]; sz += pts[i + 2]; n++
+  }
+  if (!n) return null
+  const cx = sx / n, cz = sz / n
+  const ds = []
+  for (let i = 0; i < band.length; i += 2) ds.push(Math.hypot(band[i] - cx, band[i + 1] - cz))
+  ds.sort((a, b) => a - b)
+  return { cx, cz, r: ds[ds.length >> 1] * 1.05 }
+}
+
+async function loadSpecialGlb(scene, entry, index) {
+  const { meshes } = await SceneLoader.ImportMeshAsync('', '', entry.path, scene)
+  const geom = meshes.filter(m => m.getTotalVertices() > 0)
+  const made = []
+  const replaced = new Set()
+  for (const m of geom) {
+    const t = (entry.meshTextures ?? []).find(t => t?.meshName && t.texturePath &&
+      m.name.toLowerCase().includes(String(t.meshName).toLowerCase()))
+    if (!t) continue
+    if (m.material) replaced.add(m.material)
+    m.material = specialPartMaterial(scene, `${index}_${t.meshName}`, t, m.material)
+    made.push(m.material)
+  }
+  // the glb's own materials nothing wears any more (only those - disposing a
+  // material still worn strips every mesh wearing it)
+  for (const old of replaced) if (!geom.some(m => m.material === old)) old.dispose(true, true)
+
+  // the trunk: the part named entry.trunkMeshName (default "trunk"), else the whole tree
+  const trunkName = String(entry.trunkMeshName ?? 'trunk').toLowerCase()
+  const trunkParts = geom.filter(m => m.name.toLowerCase().includes(trunkName))
+  const base = trunkBase(trunkParts.length ? trunkParts : geom)
+
+  const master = Mesh.MergeMeshes(geom, true, true, undefined, true, true) ?? geom[0]
+  master.name = `master_special_${entry.path}`
+  master.refreshBoundingInfo()
+  const bb = master.getBoundingInfo().boundingBox
+  master.isVisible = false
+  master.isPickable = false
+  meshes.filter(m => m.getTotalVertices() === 0).forEach(m => m.dispose())
+  return {
+    master, made,
+    groundOffset: -bb.minimum.y,
+    height: bb.maximum.y - bb.minimum.y,
+    radius: Math.max(bb.extendSize.x, bb.extendSize.z),
+    trunk: base ?? { cx: 0, cz: 0, r: 0.4 },
+  }
+}
+
 // a far-off, tiny bounding box for every batch mesh: the engine never culls
 // them (alwaysSelectAsActiveMesh - the forest picks what to draw itself), and
 // a host walking scene.meshes by bounding box (the vessel's building
@@ -272,6 +381,18 @@ const ID_Q = Quaternion.Identity()
  *   lightShafts    false: no shafts of sunlight through the canopy
  *   focus          () => {x, z} - whose surroundings get real trees and trunk
  *                  bodies (default: an orbit camera's target, else the camera)
+ *   specialGlb     the host's own extra trees, each scattered countPerChunk to
+ *                  a chunk wherever a tree can stand: [{
+ *                    path,                 the glb
+ *                    meshTextures,         [{ meshName, texturePath, alpha?, alphaCutOff? }]
+ *                                          - a picture per named part
+ *                    countPerChunk,        how many to a 256 m chunk (10)
+ *                    scale,                a number or [min, max] ([0.85, 1.15])
+ *                    drawDistance,         drawn out to this (350)
+ *                    spacing,              kept this far from any other tree (4)
+ *                    trunkMeshName,        the part its trunk body goes round ("trunk")
+ *                    trunkRadius,          that body's radius, instead of measuring the trunk
+ *                  }]
  */
 export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTreePath = DEFAULT_FAKE_TREE_PATH, verts = 17, options = {}) {
   void fakeTreePath
@@ -285,6 +406,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     ambience = true,
     lightShafts = true,
     focus = null,
+    specialGlb = [],
   } = options
   const VIEW_R = viewRadius
   const UNLOAD_R = unloadRadius ?? viewRadius + 1
@@ -341,6 +463,32 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
       glbs[i] = { ...g, batch: new Batch(copy), lods: i === GLB_LONE ? [400] : [260] }
     } catch (err) {
       console.warn(`${LOG} forest: could not load ${treePaths[i]} - growing without it`, err)
+    }
+  }
+
+  // the host's special trees - each one optional, like the glbs above
+  const specials = []
+  const specialList = Array.isArray(specialGlb) ? specialGlb : []
+  for (let i = 0; i < specialList.length; i++) {
+    const entry = specialList[i]
+    if (!entry?.path) continue
+    try {
+      const g = await loadSpecialGlb(scene, entry, i)
+      const copy = g.master.clone(`infterrain_woods_special${i}`)
+      copy.makeGeometryUnique()
+      copy.isVisible = true
+      const sc = entry.scale ?? [0.85, 1.15]
+      specials[i] = {
+        ...g,
+        batch: new Batch(copy),
+        lods: [entry.drawDistance ?? 350],
+        count: Math.max(0, Math.round((entry.countPerChunk ?? 10) * densityScale)),
+        scale: Array.isArray(sc) ? sc : [sc, sc],
+        spacing: entry.spacing ?? 4,
+        trunkR: entry.trunkRadius ?? g.trunk.r,
+      }
+    } catch (err) {
+      console.warn(`${LOG} forest: could not load special tree ${entry.path} - growing without it`, err)
     }
   }
 
@@ -419,6 +567,10 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
       }
     }
     for (const a of ancientTreesIn(ox, oz, CHUNK)) ancient(a, out)
+    if (specials.length) {
+      specialTrees(ox, oz, out)
+      yield
+    }
     if (shaftBatch) {
       const sc = SHAFT_CELL
       for (let j = Math.ceil(oz / sc); j <= Math.floor((oz + CHUNK - 1e-6) / sc); j++)
@@ -565,6 +717,52 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     record(out, 'bush', v, x, g - 0.15, z, hash(i, j, 205) * Math.PI * 2, 0.75 + hash(i, j, 206) * 0.6, null)
   }
 
+  // The host's special trees: countPerChunk of each at seeded spots in the
+  // chunk (the same chunk always gets the same trees), wherever a tree can
+  // stand - out of the water, off steep ground, the roads, the river, the
+  // special places, the giants, the host's kept-clear spots and the spawn
+  // hub - and `spacing` clear of every tree already there. A spot that
+  // fails is tried again elsewhere, up to 6 tries a tree, so a chunk that is
+  // mostly lake or road gets fewer.
+  const SPECIAL_HUB_CLEAR = 330
+  function specialTrees(ox, oz, out) {
+    const ci = Math.round(ox / CHUNK), cj = Math.round(oz / CHUNK)
+    const others = []
+    for (const rec of out) if (rec.tree) others.push(rec)
+    for (let si = 0; si < specials.length; si++) {
+      const S = specials[si]
+      if (!S || !S.count) continue
+      const tries = Math.min(S.count * 6, 600)
+      const sp2 = S.spacing * S.spacing
+      let placed = 0
+      for (let k = 0; k < tries && placed < S.count; k++) {
+        const hi = ci * 1021 + k, seed = 700 + si * 37
+        const x = ox + hash(hi, cj, seed) * CHUNK
+        const z = oz + hash(hi, cj, seed + 1) * CHUNK
+        if (Math.hypot(x - SPAWN_X, z - SPAWN_Z) < SPECIAL_HUB_CLEAR) continue
+        if (keepClearFactor(x, z) < 0.6) continue
+        if (foliageSuppression(x, z, 'tree') > 0.4) continue
+        if (roadDistance(x, z) < ROAD_CLEAR + 2) continue
+        if (inRiverChannel(x, z, 5) || inSiteFootprint(x, z, 8)) continue
+        if (giants.length && underGiant(x, z)) continue
+        if (others.some(r => (r.x - x) ** 2 + (r.z - z) ** 2 < sp2)) continue
+        const { g, slope } = ground(x, z)
+        if (g < WATER_LEVEL + 1.5 || slope > 0.45) continue
+        const yaw = hash(hi, cj, seed + 2) * Math.PI * 2
+        const s = S.scale[0] + hash(hi, cj, seed + 3) * (S.scale[1] - S.scale[0])
+        // the trunk body round the trunk's own middle, turned and sized with the tree
+        const tx = S.trunk.cx * s, tz = S.trunk.cz * s
+        const c = Math.cos(yaw), sn = Math.sin(yaw)
+        record(out, 'special', si, x, g + S.groundOffset * s - 0.15 - slope * S.trunkR * s * 1.4, z, yaw, s, null, {
+          tree: true, trunkR: Math.max(0.15, S.trunkR * s),
+          bodyDx: tx * c + tz * sn, bodyDz: -tx * sn + tz * c,
+        })
+        others.push(out[out.length - 1])
+        placed++
+      }
+    }
+  }
+
   // forestmap.js has already made sure a giant can stand where it is listed
   function ancient(a, out) {
     const { g, slope } = ground(a.x, a.z)
@@ -586,7 +784,9 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
   function makeNear(rec) {
     const near = { inst: null, body: null, node: null }
     if (rec.tree) {
-      const source = rec.kind === 'glb' ? glbs[rec.v]?.master : kinds[rec.kind][rec.v].source
+      const source = rec.kind === 'glb' ? glbs[rec.v]?.master
+        : rec.kind === 'special' ? specials[rec.v]?.master
+        : kinds[rec.kind][rec.v].source
       if (source) {
         const inst = source.createInstance(`t${Math.round(rec.x)}_${Math.round(rec.z)}`)
         inst.position.set(rec.x, rec.y, rec.z)
@@ -613,7 +813,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
       }
       if (shape) {
         const node = new TransformNode('infterrain_woodbody', scene)
-        node.position.set(rec.x, y, rec.z)
+        node.position.set(rec.x + (rec.bodyDx ?? 0), y, rec.z + (rec.bodyDz ?? 0))
         if (yaw) node.rotationQuaternion = Quaternion.RotationAxis(UP, yaw)
         node.computeWorldMatrix(true)
         const body = new PhysicsBody(node, PhysicsMotionType.STATIC, false, scene)
@@ -667,6 +867,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     const list = []
     for (const variants of Object.values(kinds)) for (const v of variants) list.push(...v.lods)
     for (const G of glbs) if (G) list.push(G.batch)
+    for (const S of specials) if (S) list.push(S.batch)
     if (shaftBatch) list.push(shaftBatch)
     return list
   }
@@ -684,8 +885,8 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
           if (d2 < SHAFT_FAR * SHAFT_FAR) shaftBatch.push(rec.m)
           continue
         }
-        if (rec.kind === 'glb') {
-          const G = glbs[rec.v]
+        if (rec.kind === 'glb' || rec.kind === 'special') {
+          const G = rec.kind === 'glb' ? glbs[rec.v] : specials[rec.v]
           if (d2 < G.lods[0] * G.lods[0]) { G.batch.push(rec.m); drawn.lod0++ }
           continue
         }
@@ -851,7 +1052,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
       const out = []
       for (const ch of chunks.values()) for (const rec of ch.items) {
         if (rec.kind === 'shaft') continue
-        if (Math.hypot(rec.x - x, rec.z - z) < r) out.push({ kind: rec.kind === 'glb' ? `glb${rec.v}` : rec.kind, x: rec.x, y: rec.y, z: rec.z, s: rec.s })
+        if (Math.hypot(rec.x - x, rec.z - z) < r) out.push({ kind: rec.kind === 'glb' ? `glb${rec.v}` : rec.kind === 'special' ? `special${rec.v}` : rec.kind, x: rec.x, y: rec.y, z: rec.z, s: rec.s })
       }
       return out
     },
@@ -862,6 +1063,15 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
       for (const b of batches) b.mesh.dispose()
       for (const variants of Object.values(kinds)) for (const v of variants) v.source?.dispose()
       for (const G of glbs) G?.master.dispose()
+      // masters first, then their materials (a material disposed while
+      // still worn strips the mesh wearing it)
+      for (const S of specials) {
+        if (!S) continue
+        const multi = S.master.material
+        S.master.dispose()
+        for (const m of S.made) m.dispose(true, true)
+        multi?.dispose()
+      }
       for (const s of shapes.values()) s.dispose()
       shapes.clear()
       photos.forests.delete(mats)

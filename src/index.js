@@ -32,6 +32,11 @@ const log = (...args) => { if (DEBUG) console.log(...args) }
 // grows as the lone tree out in a meadow, the dead ones as snags far out.
 // fakeTreePath: still accepted, no longer drawn - every tree has its own far
 // level of detail now.
+// specialGlb: the host's own extra trees, scattered through every chunk -
+// [{ path, meshTextures: [{ meshName, texturePath }], countPerChunk, ... }],
+// a picture per named part of the glb (e.g. its "leaves" and its "trunk").
+// See createForest's options.specialGlb for the rest. Optional: a call that
+// passes options 4th (the old signature) still works.
 // options.forest: forest.js's own options (density, undergrowth, ambience,
 // focus) - see createForest.
 // options.treeTexturePath: a picture of leaves (a cutout on black is fine) -
@@ -40,7 +45,10 @@ const log = (...args) => { if (DEBUG) console.log(...args) }
 // its opts).
 // options.bushTexturePath: the same for the bushes (setBushTexture;
 // createOpenWorldGrass takes it too).
-export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fakeTreePath = DEFAULT_FAKE_TREE_PATH, options = {}) {
+export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fakeTreePath = DEFAULT_FAKE_TREE_PATH, specialGlb = [], options = {}) {
+  // the old signature: (scene, treePaths, fakeTreePath, options)
+  if (specialGlb && !Array.isArray(specialGlb)) { options = specialGlb; specialGlb = [] }
+  options = options ?? {}
   const { showStatsUI = false, verts = 17, features = true } = options
   if (options.treeTexturePath) setTreeTexture(scene, options.treeTexturePath, options.treeTexture ?? {})
   if (options.bushTexturePath) setBushTexture(scene, options.bushTexturePath, options.bushTexture ?? {})
@@ -97,6 +105,7 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
       viewRadius: options.viewRadius ?? 1,
       physics: options.physics ?? true,
       cameraPassMask: options.cameraPassMask ?? (1 << 30),
+      specialGlb: specialGlb ?? [],
       ...(options.forest ?? {}),
     })
     log('[infterrain] createForest: done')

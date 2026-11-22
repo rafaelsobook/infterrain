@@ -78,7 +78,17 @@ const world = await inf.createOpenWorld(scene, [
   './models/trees/tree_1.glb',
   './models/trees/dead_tree_1.glb',
   './models/trees/deadtree1.glb',
-], './images/fakeprops/faketree.webp', {
+], './images/fakeprops/faketree.webp', [
+  // the game's special tree: a glb in two parts, a picture each
+  {
+    path: './models/trees/tree_2.glb',
+    meshTextures: [
+      { meshName: 'leave', texturePath: './images/modeltex/treeleaves.png' },
+      { meshName: 'trunk', texturePath: './images/modeltex/tree1.jpg' },
+    ],
+    countPerChunk: 30,
+  },
+], {
   viewRadius: 1,
   verts: VERTS,
   // the game's own onChunkBuilt: a Havok heightfield on an anchor at the

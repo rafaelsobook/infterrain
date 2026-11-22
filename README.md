@@ -38,13 +38,16 @@ const { chunks, mat } = await createOpenWorld(scene)
 
 `createOpenWorld` sets up terrain, water, and forest scattering together, and starts streaming chunks in around the world's spawn point (`SPAWN_X`, `SPAWN_Z`). Call it once, after your scene exists.
 
-### `createOpenWorld(scene, treePaths?, fakeTreePath?, options?)`
+### `createOpenWorld(scene, treePaths?, fakeTreePath?, specialGlb?, options?)`
+
+`specialGlb` is optional; the old call `createOpenWorld(scene, treePaths, fakeTreePath, options)` still works.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `scene` | `Scene` | — | Your Babylon.js scene. |
 | `treePaths` | `string[3]` | `DEFAULT_TREE_PATHS` | `[healthyTree, deadTreeVariantA, deadTreeVariantB]` glb paths - the healthy one grows as the lone tree in a meadow, the dead ones as snags far out. The forest itself is the module's own trees. Any that fails to load is left out. |
 | `fakeTreePath` | `string` | `DEFAULT_FAKE_TREE_PATH` | Still accepted, no longer drawn - every tree has its own far level of detail now. |
+| `specialGlb` | `object[]` | `[]` | Your own extra trees, scattered `countPerChunk` to every 256 m chunk wherever a tree can stand (off water, roads, the river, special places, kept-clear spots, the spawn hub and steep ground; `spacing` m from other trees). Each: `{ path, meshTextures: [{ meshName, texturePath, alpha?, alphaCutOff? }], countPerChunk = 10, scale = [0.85, 1.15], drawDistance = 350, spacing = 4, trunkMeshName = 'trunk', trunkRadius? }`. `meshName` is matched case-insensitively as part of each glb part's name (`"leave"` finds `leaves`) and that part gets a StandardMaterial with the picture; a png/webp is alpha-cut. Near the player each one is a real `t<x>_<z>` instance with a trunk body (measured from the trunk part's base unless `trunkRadius` is given). |
 | `options.showStatsUI` | `boolean` | `false` | Overlay showing chunk/build stats. |
 | `options.verts` | `number` | `17` | Vertices per chunk edge (mesh resolution). |
 | `options.viewRadius` | `number` | `2` | Chunk radius kept built around the camera. |
