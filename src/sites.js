@@ -489,7 +489,7 @@ export function listSites(x, z, radius) {
     for (let ix = ix0; ix <= ix1; ix++)
       for (const s of cellSites(ix, iz)) {
         const d = Math.hypot(s.x - x, s.z - z)
-        if (d <= radius) out.push({ kind: s.kind, x: s.x, z: s.z, y: s.H, distance: d, key: s.key })
+        if (d <= radius) out.push({ kind: s.kind, x: s.x, z: s.z, y: s.H, height: s.height, distance: d, key: s.key })
       }
   return out.sort((a, b) => a.distance - b.distance)
 }

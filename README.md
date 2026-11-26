@@ -63,8 +63,10 @@ const { chunks, mat } = await createOpenWorld(scene)
 | `options.scatterDensity` | `object` | `{}` | Multiplier per growth kind, e.g. `{ crystal: 0.5, cactus: 0 }`; 0 leaves that kind out. Kinds: icewood, obsidian, cactus, thornvine, sandstone, crystal, palestone, skyneedle, glowcap, puffball, cloudlet. |
 | `options.ambience` | `boolean` | `true` | Particles in the air of each biome (embers and snow, glints, fireflies, seed-fluff, blowing sand). |
 | `options.forest` | `object` | `{}` | The forest's own options: `density` (1), `undergrowth`, `ambience`, `lightShafts` (all `true`), `focus` (`() => {x, z}`, whose surroundings get real trees and trunk bodies - default an orbit camera's target). See [Forest](#forest). |
+| `options.normalMaps` | `boolean \| object` | on, 140 m | The ground's bumps - see [Ground textures and bumps](#ground-textures-and-bumps). |
+| `options.realms` | `boolean \| object` | `true` | The realms' props, set pieces and alien sky - see [Realms](#realms). `false` for none of them (the ground, trees, grass and air still follow the realms); or `{ density, kinds, landmarks, sky, onLandmarkBuilt }`. |
 
-Returns `{ chunks, mat, river, features, forest }` — `chunks` is the live `Map` of currently-built chunk meshes, `mat` is the shared terrain `ShaderMaterial`, `river`, `features` and `forest` the streaming handles (each with `dispose()`; `forest.stats` reports what it is drawing).
+Returns `{ chunks, mat, river, features, forest, realms }` — `chunks` is the live `Map` of currently-built chunk meshes, `mat` is the shared terrain `ShaderMaterial`, `river`, `features` and `forest` the streaming handles (each with `dispose()`; `forest.stats` reports what it is drawing), `realms` `{ props, sky }` (`props.stats`, `props.landmarks()`).
 
 ## Individual exports
 
@@ -96,6 +98,61 @@ import {
 - **`terrainHeight(x, z)`** / **`backgroundTerrainHeight(x, z, hillSize)`** — raw procedural height sampling.
 - **`roadDistance(x, z)`**, **`getMountainFactor(x, z)`** — world-shape queries used for splat/vegetation placement, useful if you're placing your own objects.
 - **`SPAWN_X`**, **`SPAWN_Z`**, **`WATER_LEVEL`** — world constants.
+- **`setTerrainNormalMaps(opts)`** / **`getTerrainNormalMaps()`** — the ground's bumps, live, for every terrain at once (see below).
+- **`realmAt(x, z)`**, **`realmWeightsAt`**, **`realmCoordAt`**, **`realmStrangeness`**, **`realmLandmarksNear`**, **`inRealmFootprint`**, **`REALM_KINDS`**, **`REALM_INFO`** — the realms, pure (see [Realms](#realms)); **`createRealmProps(scene, options)`** / **`createRealmSky(scene)`** for a custom setup.
+
+## Ground textures and bumps
+
+The ground is painted from pictures in the host's `public/textures/`, each laid three ways (triplanar) so cliffs don't smear, at a random offset per cell so it never visibly tiles:
+
+| Ground | Picture | Bumps (normal map) |
+|---|---|---|
+| grass (near spawn, then the two darker grasses further out) | `grass.jpg`, `first_dark_grass.jpg`, `second_dark_grass.jpg` | `grassnormal.jpg` (all three) |
+| road | `road.jpg` | none - it reads smooth |
+| rock | `rockdirt.jpg` | `rockdirtnormal.jpg` |
+| high steep rock | `rockdirt2.jpg` | `rockdirt2normal.jpg` |
+| cliffs (faces steeper than ~37°, all of it by ~48°) | `rock.jpg` | `rocknormal.jpg` |
+
+The bump maps and `rock.jpg` are optional: a missing one costs only its bumps (or the cliffs fall back to `rockdirt.jpg`), with a warning. Maps are read OpenGL-style (green = up); pass `flipY: true` for DirectX-style ones.
+
+**Bumps** are drawn near the camera only - full out to 60% of `distance`, gone by `distance` - and past that no bump texture is read at all. Snow and sand lie smooth. They light with the scene's sun and darken their own crevices.
+
+```js
+setTerrainNormalMaps(false)                    // off
+setTerrainNormalMaps({ distance: 70 })         // a cheaper setting
+setTerrainNormalMaps({ strength: 1.5, light: 1.2 })
+// defaults: { enabled: true, distance: 140, strength: 1, light: 1, flipY: false }
+```
+
+**What it costs.** The shader reads only what a pixel needs: a layer whose weight is zero is skipped, and so is a projection under 2% (open ground reads one, not three); each stochastic cell blends its neighbours only in a band round its border (one read in its middle, not four). On WebGL2 every read takes gradients worked out once per pixel (`textureGrad`), which keeps that branching exact and stops the jump in offset at a cell border from picking a wrong mip level there. Measured in the demo lab on an Intel UHD at 1920x1080, the terrain's own GPU time per frame went from 26.7 to 3.3 ms on grass at eye height, 21.2 to 5.3 ms on a rock slope and 32.8 to 1.1 ms from above - with the bumps on. The shader takes about half a second to a second longer to compile the first time (Direct3D, measured ~0.9 s against ~0.35 s), so hosts should keep compiled effects (`Effect.PersistentMode = true`) or every reload of the terrain recompiles it. WebGL1 still works (plain sampling, the same result).
+
+## Realms
+
+The further you travel from the spawn (`SPAWN_X`, `SPAWN_Z` = 0, 500), the stranger the world becomes - in rings 600 m apart, each coming in over its first ~180 m, the rings bent in and out by up to ~150 m so from above they read as country, not circles:
+
+| From | Realm | What changes |
+|---|---|---|
+| 0 | **The Heartlands** | nothing - the land as it always was |
+| 600 | **The Vinewood Tangle** | lusher, darker green with ivy creeping over the ground; dense broadleaf jungle, no autumn; lianas hanging from the trees and winding up their trunks; vines crawling along the ground, leafy vine arches; overgrown ruins; fireflies and falling leaves |
+| 1200 | **Bloomvale** | beds of flowers in bands of colour - red, yellow, pink, lavender, white, orange - curving across the land like bulb fields, wild flowers between; 3D flowers up close in the beds' own colours; trees in pink, white and violet blossom; flowers taller than a house; avenues of rose arches; drifting petals |
+| 1800 | **The Cragstone Heights** | the ground is stone and moss (`rockdirt.jpg` = the game's `rock1.jpg`, the most of it, and `grass2.jpg`); sparse pines and spruce; boulders, outcrops, standing stones, rock arches, cairns, stone circles; grit on the wind |
+| 2400 | **The Hollow Graves** | dead grey grass and bare earth; most broadleaf trees bare, the rest dying, dead snags; fenced cemeteries with lanterns and the odd mausoleum, crypts, little knots of graves, lone headstones; wisps and mist |
+| 3000 | **The Starfallen Beyond** | violet, teal and rose ground veined with pulsing light; alien-coloured trees glowing faintly; giant mushrooms, crystal spires, tentacle plants, glowing pods, black monoliths with burning runes; rocks and islands floating in the sky; skystairs - floating stepping stones spiralling up to an island; a ringed planet and two moons rising in the sky (seen first from the Graves); rising spores. Stranger still the further out (`realmStrangeness`). |
+
+**A layer, nothing more.** Realms never change the height of the ground, the strange lands (biomes) or where the special places stand - data a host generated from those (hidden loot, ore spots, the world map's biome regions) stays true. The forest's density does change by realm, so a world map drawn from `forestDensity` should be rebuilt. The strange lands keep their own look wherever they lie.
+
+**Asking where you are** - pure, a server can too:
+
+```js
+realmAt(x, z)            // { key: 'garden', name: 'Bloomvale', tagline, index: 2, t, weights, strangeness }
+realmWeightsAt(x, z)     // { home, vine, garden, rocky, grave, alien, t } - sum to 1
+realmLandmarksNear(x, z, 800)   // the set pieces: { kind, name, key, x, z, r, distance }
+describeLocation(x, z)   // now names the realm too
+```
+
+A host can use these for a "now entering" banner when `realmAt(...).key` changes, for enemies that grow harder further out (`index`, `strangeness`), or to put loot and monsters at the set pieces (`options.realms.onLandmarkBuilt` gets each one's `spots`: a skystair's summit, a crypt's door, a cemetery's heart).
+
+**What it costs.** The props stream round the camera like the forest - thin-instance batches per kind, variant and level of detail (a meadow of ten thousand flowers is a few draw calls), each variant built the first time it is needed, static bodies only within 70 m of the player. Measured in the demo lab on an Intel UHD at 1920x1080: the realms' props, set pieces and sky take 0.2-0.7 ms of GPU a frame; the terrain shader's realm work brings the ground to 2.2-4.6 ms at eye level in the outer realms (3.7 at home); no streaming step over 8 ms after the first one. The terrain shader takes ~2 s to compile the first time on Direct3D (keep `Effect.PersistentMode = true`).
 
 ## Forest
 

@@ -9,6 +9,9 @@ import { setKeepClear } from './keepclear'
 import { biomeWeightsAt, dominantBiome, BIOME_INFO } from './biomes'
 import { listSites, siteByKey } from './sites'
 import { stashSpots } from './builders'
+import { realmAt } from './realms'
+import { createRealmProps } from './realmprops'
+import { createRealmSky } from './realmsky'
 
 // Progress tracing, OFF by default. These were bring-up diagnostics - useful
 // while proving the module works in a new host, pure noise in that host's
@@ -136,6 +139,33 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
     }
   }
 
+  // the realms (realms.js) - the further from spawn, the stranger the land:
+  // their props and set pieces (realmprops.js) and the alien sky (realmsky.js).
+  // The ground, the trees, the grass and the air follow the realms on their
+  // own. options.realms: false for none of the props or sky, or
+  // { density, kinds, landmarks, sky, onLandmarkBuilt } (see createRealmProps)
+  let realms = null
+  const realmOpts = options.realms ?? true
+  if (realmOpts) {
+    const ro = realmOpts === true ? {} : realmOpts
+    try {
+      realms = {
+        props: createRealmProps(scene, {
+          verts,
+          viewRadius: options.viewRadius ?? 1,
+          physics: options.physics ?? true,
+          cameraPassMask: options.cameraPassMask ?? (1 << 30),
+          propTextures: options.propTextures ?? {},
+          focus: options.forest?.focus,
+          ...ro,
+        }),
+        sky: ro.sky === false ? null : createRealmSky(scene),
+      }
+    } catch (err) {
+      console.error('[infterrain] realms: FAILED', err)
+    }
+  }
+
   if (showStatsUI) {
     log('[infterrain] createStatsUI: start')
     try {
@@ -148,16 +178,19 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
   }
 
   log('[infterrain] createOpenWorld: done')
-  return { chunks, mat, river, features: world, forest }
+  return { chunks, mat, river, features: world, forest, realms }
 }
 
 /**
- * Plain-words description of where a point is - the biome, and the nearest
- * special place - for a host's HUD, a map, or debugging.
+ * Plain-words description of where a point is - the realm, the strange land
+ * if it is one, and the nearest special place - for a host's HUD, a map, or
+ * debugging.
  */
 export function describeLocation(x, z) {
   const w = biomeWeightsAt(x, z)
-  const lines = [BIOME_INFO[dominantBiome(w)].name]
+  const biome = dominantBiome(w)
+  const realm = realmAt(x, z)
+  const lines = [biome === 'native' ? realm.name : `${BIOME_INFO[biome].name} - ${realm.name}`]
   const near = listSites(x, z, 400)[0]
   if (near) lines.push(`nearest: ${near.kind} ${near.distance.toFixed(0)}m away`)
   return lines
@@ -184,7 +217,8 @@ export function siteStashSpots(key) {
 
 // ── Individual exports (for custom setups) ────────────────────────────────
 export { runPreloads }          from './preload'
-export { createInfiniteTerrain, sampleTerrainSurfaceHeight } from './terrain'
+// the ground's bumps (normal maps): on/off, how far, how deep - live
+export { createInfiniteTerrain, sampleTerrainSurfaceHeight, setTerrainNormalMaps, getTerrainNormalMaps } from './terrain'
 export { createWater }           from './water'
 export { createRiver }           from './rivermesh'
 export { createForest, setBushTexture, setTreeTexture, DEFAULT_TREE_PATHS, DEFAULT_FAKE_TREE_PATH } from './forest'
@@ -200,6 +234,16 @@ export {
   BIOME_KINDS, BIOME_INFO, BIOME_CELL,
 } from './biomes'
 export { listSites, lidHeightAt, inSiteFootprint, grottoInteriorAt, siteInteriorAt, SITE_KINDS } from './sites'
+// the realms - the rings of ever stranger land round the spawn: where a point
+// is (realmAt - name, tagline, weights; pure, a server can ask too), their set
+// pieces (realmLandmarksNear), and the props and sky for a custom setup
+export {
+  realmAt, realmWeightsAt, realmCoordAt, realmStrangeness, dominantRealm,
+  realmLandmarksNear, realmLandmarksIn, inRealmFootprint,
+  REALM_KINDS, REALM_INFO, REALM_RING, LANDMARKS as REALM_LANDMARKS,
+} from './realms'
+export { createRealmProps } from './realmprops'
+export { createRealmSky } from './realmsky'
 export { DEFAULT_KEEP_CLEAR, setKeepClear } from './keepclear'
 // the road network itself - each road a polyline of {x, z} centreline points
 // out from the spawn - and walking it: the nearest road to a point (which one,

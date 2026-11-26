@@ -209,6 +209,25 @@ if (inf.listFeatures) {
     goto.appendChild(o)
   }
 }
+// ...and the realms: one stop in each ring, east of spawn, and the nearest set piece of each kind
+if (inf.realmAt) {
+  for (let k = 1; k < inf.REALM_KINDS.length; k++) {
+    const x = inf.SPAWN_X + k * inf.REALM_RING + 330, z = inf.SPAWN_Z
+    const o = document.createElement('option')
+    o.value = `${x},${z}`
+    o.textContent = `realm: ${inf.realmAt(x, z).name} @ ${x}, ${z}`
+    goto.appendChild(o)
+  }
+  const seen = new Set()
+  for (const l of inf.realmLandmarksNear(inf.SPAWN_X, inf.SPAWN_Z, 4200)) {
+    if (seen.has(l.kind)) continue
+    seen.add(l.kind)
+    const o = document.createElement('option')
+    o.value = `${(l.x + l.r + 6).toFixed(1)},${l.z.toFixed(1)}`
+    o.textContent = `landmark: ${l.name} @ ${l.x.toFixed(0)}, ${l.z.toFixed(0)} (${l.distance.toFixed(0)})`
+    goto.appendChild(o)
+  }
+}
 goto.addEventListener('change', () => {
   const [x, z] = goto.value.split(',').map(Number)
   if (Number.isFinite(x)) teleport(x, z)

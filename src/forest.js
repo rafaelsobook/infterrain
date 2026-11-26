@@ -14,6 +14,8 @@ import { foliageSuppression } from './biomes'
 import { forestDensity, speciesAt, pickSpecies, ancientTreesIn, ROAD_CLEAR, ROAD_VERGE } from './forestmap'
 import { oakGeo, birchGeo, pineGeo, spruceGeo, elderGeo, bushGeo, fernGeo, logGeo, stumpGeo } from './treegeo'
 import { foliageMaterial, autumnAt, setFoliagePhoto, disposeFoliagePhoto } from './foliage'
+import { realmWeightsAt, inRealmFootprint } from './realms'
+import { lianaGeo } from './realmflora'
 
 // THE LEAF PHOTOS, per scene: one for the bushes, one for the trees' crowns.
 // setBushTexture / setTreeTexture may come before the forest is grown (kept
@@ -123,12 +125,14 @@ const KINDS = {
 }
 const SPECIES_KINDS = ['oak', 'birch', 'pine', 'spruce']
 
+// (blossom: how much it flowers in Bloomvale, bare: how often it has lost
+// every leaf in the Hollow Graves - realms.js, foliage.js)
 const MATS = {
-  broadleaf: { sway: 0.55, swayHeight: 12, flutter: 0.05, autumn: 1, trans: 0.9, texScale: 1.1, texMix: 0.6, photo: { scale: 0.5, tint: 0.2 } },
-  birch:     { sway: 0.7, swayHeight: 11, flutter: 0.06, autumn: 1, trans: 1.0, texScale: 1.6, texMix: 0.35, lift: 0.07, photo: { scale: 0.62, tint: 0.3 } },
+  broadleaf: { sway: 0.55, swayHeight: 12, flutter: 0.05, autumn: 1, trans: 0.9, texScale: 1.1, texMix: 0.6, blossom: 1, bare: 1, photo: { scale: 0.5, tint: 0.2 } },
+  birch:     { sway: 0.7, swayHeight: 11, flutter: 0.06, autumn: 1, trans: 1.0, texScale: 1.6, texMix: 0.35, lift: 0.07, blossom: 1, bare: 1, photo: { scale: 0.62, tint: 0.3 } },
   conifer:   { sway: 0.38, swayHeight: 16, flutter: 0.02, autumn: 0, trans: 0.35, texScale: 0.9, texMix: 0.6, photo: { scale: 0.8, tint: 1 } },
-  elder:     { sway: 0.3, swayHeight: 34, flutter: 0.07, autumn: 0.35, trans: 0.95, texScale: 0.45, texMix: 0.7, tintVar: 0.1, photo: { scale: 0.34, tint: 0.15 } },
-  bush:      { sway: 0.12, swayHeight: 1.6, flutter: 0.04, autumn: 1, trans: 0.5, texMix: 0, photo: { scale: 0.9 } },
+  elder:     { sway: 0.3, swayHeight: 34, flutter: 0.07, autumn: 0.35, trans: 0.95, texScale: 0.45, texMix: 0.7, tintVar: 0.1, blossom: 0.7, photo: { scale: 0.34, tint: 0.15 } },
+  bush:      { sway: 0.12, swayHeight: 1.6, flutter: 0.04, autumn: 1, trans: 0.5, texMix: 0, blossom: 0.3, bare: 0.6, photo: { scale: 0.9 } },
   fern:      { sway: 0.14, swayHeight: 1, flutter: 0.035, autumn: 0.6, trans: 0.7, texMix: 0, twoSided: true },
   wood:      { texScale: 1.2, texMix: 0.7, tintVar: 0.25 },
 }
@@ -316,7 +320,7 @@ async function loadSpecialGlb(scene, entry, index) {
 // placement, intersection triggers) never finds a forest-sized box round itself
 const batchBox = () => new BoundingInfo(new Vector3(999999.5, -100000.5, 999999.5), new Vector3(1000000.5, -99999.5, 1000000.5))
 
-class Batch {
+export class Batch {
   constructor(mesh) {
     this.mesh = mesh
     mesh.isPickable = false
@@ -449,6 +453,31 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     }
   }
 
+  // ── lianas (the Vinewood Tangle - realms.js): strands hanging from under a
+  // broadleaf tree's crown and a vine up its trunk (realmflora.js), one set
+  // per tree variant at that tree's own size, drawn with the tree's own
+  // material from the tree's own matrix - so they bend in exactly the wind
+  // the tree does. Built the first time a tree in the Tangle needs them.
+  const LIANA_KINDS = ['oak', 'birch', 'elder']
+  const LIANA_LODS = [80, 150]
+  const lianas = {}
+  function lianaFor(kind, v) {
+    const list = lianas[kind] ?? (lianas[kind] = [])
+    let e = list[v]
+    if (!e) {
+      const info = kinds[kind][v].info
+      const seed = (7001 + v * 131 + kind.length * 17) >>> 0
+      const lods = LIANA_LODS.map((_, l) =>
+        new Batch(lianaGeo(seed, info, l).geo.toMesh(`infterrain_woods_liana_${kind}${v}_l${l}`, scene, mats[KINDS[kind].mat])))
+      e = list[v] = { lods }
+      batches.push(...lods)
+    }
+    return e
+  }
+  function lianaRecord(out, kind, v, tree) {
+    out.push({ kind: 'liana', lk: kind, v, x: tree.x, y: tree.y, z: tree.z, m: tree.m, near: null, e: lianaFor(kind, v) })
+  }
+
   // the light coming down through the canopy
   const shaftBatch = lightShafts ? new Batch(shaftMesh(scene, shaftMaterial(scene))) : null
 
@@ -541,7 +570,8 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
 
   // far from spawn the land is dying: dead snags creep into the woods (as
   // the old forest's dead trees did, from 4000 out)
-  const deadShare = (x, z) => Math.min(0.3, Math.max(0, (Math.hypot(x - SPAWN_X, z - SPAWN_Z) - 4000) / 9000)) + 0.012
+  // - and in the Hollow Graves (realms.js) a third of what stands is dead
+  const deadShare = (x, z) => Math.min(0.3, Math.max(0, (Math.hypot(x - SPAWN_X, z - SPAWN_Z) - 4000) / 9000)) + 0.012 + realmWeightsAt(x, z).grave * 0.32
 
   // the giants standing in or just beside the chunk being laid out - nothing
   // else grows inside one's trunk and roots
@@ -622,6 +652,8 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     if (inRiverChannel(x, z, 4)) return
     if (inSiteFootprint(x, z, 6)) return
     if (giants.length && underGiant(x, z)) return
+    // a realm's landmark keeps its own ground (realms.js)
+    if (inRealmFootprint(x, z, 3)) return
 
     const yaw = hash(i, j, 106) * Math.PI * 2
     const tilt = [(hash(i, j, 107) - 0.5) * 0.06, (hash(i, j, 108) - 0.5) * 0.06]
@@ -642,6 +674,11 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     const s = (spec.scale[0] + hash(i, j, 113) * (spec.scale[1] - spec.scale[0])) * age
     const sink = slope * info.trunkR * s * 1.4 + 0.08
     record(out, kind, v, x, g - sink, z, yaw, s, tilt, { tree: true, trunkR: info.trunkR * s * 1.1 })
+    // in the Vinewood Tangle the broadleaf trees hang with lianas
+    if (LIANA_KINDS.includes(kind)) {
+      const vw = realmWeightsAt(x, z).vine
+      if (vw > 0.05 && hash(i, j, 116) < vw * 0.85) lianaRecord(out, kind, v, out[out.length - 1])
+    }
 
     if (!undergrowth) return
     // the forest floor round it
@@ -740,6 +777,9 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
         const x = ox + hash(hi, cj, seed) * CHUNK
         const z = oz + hash(hi, cj, seed + 1) * CHUNK
         if (Math.hypot(x - SPAWN_X, z - SPAWN_Z) < SPECIAL_HUB_CLEAR) continue
+        // a host's own tree is of this world - it thins out in the alien one (realms.js)
+        if (hash(hi, cj, seed + 5) < realmWeightsAt(x, z).alien * 0.85) continue
+        if (inRealmFootprint(x, z, 3)) continue
         if (keepClearFactor(x, z) < 0.6) continue
         if (foliageSuppression(x, z, 'tree') > 0.4) continue
         if (roadDistance(x, z) < ROAD_CLEAR + 2) continue
@@ -771,6 +811,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     const s = 0.95 + (a.seed % 100) / 100 * 0.15
     record(out, 'elder', v, a.x, g - 1.0 - slope * info.trunkR * s, a.z, (a.seed % 628) / 100, s, null,
       { tree: true, trunkR: info.trunkR * s * 1.05, bodyH: 16 })
+    if (realmWeightsAt(a.x, a.z).vine > 0.3) lianaRecord(out, 'elder', v, out[out.length - 1])
     // light falling past the giant's crown
     if (shaftBatch) for (let k = 0; k < 3; k++) {
       const ang = (a.seed % 360) / 57.3 + k * 2.1
@@ -888,6 +929,11 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
         if (rec.kind === 'glb' || rec.kind === 'special') {
           const G = rec.kind === 'glb' ? glbs[rec.v] : specials[rec.v]
           if (d2 < G.lods[0] * G.lods[0]) { G.batch.push(rec.m); drawn.lod0++ }
+          continue
+        }
+        if (rec.kind === 'liana') {
+          if (d2 < LIANA_LODS[0] * LIANA_LODS[0]) rec.e.lods[0].push(rec.m)
+          else if (d2 < LIANA_LODS[1] * LIANA_LODS[1]) rec.e.lods[1].push(rec.m)
           continue
         }
         const spec = KINDS[rec.kind]
@@ -1051,7 +1097,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     near(x, z, r) {
       const out = []
       for (const ch of chunks.values()) for (const rec of ch.items) {
-        if (rec.kind === 'shaft') continue
+        if (rec.kind === 'shaft' || rec.kind === 'liana') continue
         if (Math.hypot(rec.x - x, rec.z - z) < r) out.push({ kind: rec.kind === 'glb' ? `glb${rec.v}` : rec.kind === 'special' ? `special${rec.v}` : rec.kind, x: rec.x, y: rec.y, z: rec.z, s: rec.s })
       }
       return out

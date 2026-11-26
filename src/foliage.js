@@ -2,6 +2,7 @@ import { ShaderMaterial, Color3, Vector3, Vector4, Texture } from '@babylonjs/co
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL } from './fog'
 import { propTexture, TEXTURE_MEAN } from './proctex'
 import { trackMaterial } from './materials'
+import { REALM_GLSL } from './realms'
 
 // ── The forest's shader ─────────────────────────────────────────────────────
 //
@@ -82,6 +83,8 @@ const VERT = /* glsl */`
   uniform float uAutumn;
   uniform float uTintVar;
   uniform float uPhotoMix;
+  uniform float uBlossom;
+  uniform float uBare;
   varying vec3 vWorld;
   varying vec3 vNorm;
   varying vec3 vObj;
@@ -89,7 +92,9 @@ const VERT = /* glsl */`
   varying vec4 vColor;
   varying float vAutumn;
   varying float vShell;
+  varying vec3 vGlow;
 ${NOISE_GLSL}
+${REALM_GLSL}
   void main() {
 #ifdef INSTANCES
     mat4 w = mat4(world0, world1, world2, world3);
@@ -143,14 +148,58 @@ ${NOISE_GLSL}
     float bright = 1.0 + (r - 0.5) * uTintVar;
     vec3 hue = mix(vec3(1.07, 1.0, 0.78), vec3(0.86, 1.0, 1.14), r2);
     c.rgb *= bright * mix(vec3(1.0), hue, leaf);
+    // the realms (realms.js) - what each ring of the world has done to its
+    // trees, judged at the tree's foot so a whole tree changes together
+    float rt = realmCoord(root.xz);
+    vec4 rw = realmWeights(rt);
+    float rA = realmRamp(rt, 5.0);
+    // no autumn in the Tangle - it is always high summer there
+    float autumnHere = uAutumn * (1.0 - rw.x);
     // whole groves turned - gold, orange, and here and there a red one
-    if (uAutumn > 0.0 && leaf > 0.5) {
+    if (autumnHere > 0.0 && leaf > 0.5) {
       float region = vn(root.xz * 0.0032 + 7.3) * 0.65 + vn(root.xz * 0.011 - 3.1) * 0.35;
-      float a = smoothstep(0.6, 0.71, region) * uAutumn * (0.3 + 0.7 * r2);
+      float a = smoothstep(0.6, 0.71, region) * autumnHere * (0.3 + 0.7 * r2);
       vec3 au = mix(vec3(0.6, 0.13, 0.04), vec3(0.85, 0.46, 0.07), smoothstep(0.15, 0.6, r));
       au = mix(au, vec3(0.9, 0.7, 0.15), smoothstep(0.6, 1.0, r));
       float lum = dot(c.rgb, vec3(0.3, 0.55, 0.15));
       c.rgb = mix(c.rgb, au * (0.42 + lum * 2.3), a);
+    }
+
+    float realmCol = 0.0;
+    vGlow = vec3(0.0);
+    if (leaf > 0.5) {
+      float lum = dot(c.rgb, vec3(0.3, 0.55, 0.15));
+      // the Vinewood Tangle: deep, wet green
+      c.rgb = mix(c.rgb, c.rgb * vec3(0.7, 0.94, 0.66), rw.x * 0.85);
+      // Bloomvale: two trees in three in blossom - pink, white, a few violet
+      if (uBlossom > 0.0) {
+        float b = rw.y * uBlossom * step(0.33, r2);
+        vec3 bl = r < 0.45 ? vec3(1.0, 0.6, 0.76) : (r < 0.8 ? vec3(1.0, 0.9, 0.93) : vec3(0.8, 0.62, 1.0));
+        c.rgb = mix(c.rgb, bl * (0.42 + lum * 1.9), b);
+        realmCol = max(realmCol, b);
+      }
+      // the Hollow Graves: most broadleaf trees bare - not a leaf left, the
+      // limbs against the sky - and the rest grey-brown and dying
+      if (uBare > 0.0 && r2 < 0.7 * rw.w * uBare) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
+      c.rgb = mix(c.rgb, vec3(lum) * vec3(1.05, 0.92, 0.7) * 0.9, rw.w * 0.85);
+      realmCol = max(realmCol, rw.w);
+      // the Starfallen Beyond: violet, teal, rose and the odd amber crown,
+      // lit faintly from inside, the light breathing
+      if (rA > 0.0) {
+        vec3 ac = r2 < 0.33 ? vec3(0.62, 0.3, 0.95) : (r2 < 0.66 ? vec3(0.2, 0.85, 0.8) : vec3(0.98, 0.42, 0.66));
+        ac = mix(ac, vec3(1.0, 0.75, 0.3), step(0.88, r));
+        c.rgb = mix(c.rgb, ac * (0.35 + lum * 1.8), rA);
+        realmCol = max(realmCol, rA);
+        vGlow = ac * rA * (0.1 + 0.12 * realmStrange(rt)) * (0.75 + 0.25 * sin(uTime * 1.3 + r * 20.0));
+      }
+    } else {
+      // the wood: grey in the Graves, pale and strange in the Beyond
+      float lw = dot(c.rgb, vec3(0.3, 0.55, 0.15));
+      c.rgb = mix(c.rgb, vec3(lw) * vec3(0.92, 0.9, 0.88), rw.w * 0.6);
+      c.rgb = mix(c.rgb, vec3(lw) * vec3(0.75, 0.62, 1.0) * 1.3, rA * 0.8);
     }
 
     vWorld = wp.xyz;
@@ -159,10 +208,12 @@ ${NOISE_GLSL}
     vObjN = normal;
     vColor = c;
     vAutumn = 0.0;
-    if (uAutumn > 0.0 && leaf > 0.5) {
+    if (autumnHere > 0.0 && leaf > 0.5) {
       float region2 = vn(root.xz * 0.0032 + 7.3) * 0.65 + vn(root.xz * 0.011 - 3.1) * 0.35;
-      vAutumn = smoothstep(0.6, 0.71, region2) * uAutumn * (0.3 + 0.7 * r2);
+      vAutumn = smoothstep(0.6, 0.71, region2) * autumnHere * (0.3 + 0.7 * r2);
     }
+    // a leaf photo keeps a realm's colour, as it keeps an autumn grove's
+    vAutumn = max(vAutumn, realmCol);
     gl_Position = viewProjection * wp;
   }
 `
@@ -194,6 +245,7 @@ ${FOG_FACTOR_GLSL}
   varying vec4 vColor;
   varying float vAutumn;
   varying float vShell;
+  varying vec3 vGlow;
   // the photo's crop, mirrored at every edge (a triangle wave, so no seam)
   vec3 photoAt(vec2 q) {
     vec2 m = abs(fract(q * 0.5) * 2.0 - 1.0);
@@ -256,13 +308,15 @@ ${FOG_FACTOR_GLSL}
     // the sun through the leaves
     float back = pow(clamp(dot(-v, L), 0.0, 1.0), 3.0) * leaf;
     col += alb * sunColor * back * uTrans * (0.8 + 0.7 * (1.0 - diff));
+    // an alien crown's own light (the realms)
+    col += vGlow;
 
     gl_FragColor = vec4(mix(col, uFogColor, fogFactor(vWorld)), 1.0);
   }
 `
 
 const UNIFORMS = ['world', 'viewProjection', 'sunDir', 'sunColor', 'ambientColor', 'uTime', 'uSway', 'uSwayHeight', 'uFlutter',
-  'uAutumn', 'uTintVar', 'uTexScale', 'uTexMix', 'uLift', 'uTrans', 'uTwoSided',
+  'uAutumn', 'uTintVar', 'uTexScale', 'uTexMix', 'uLift', 'uTrans', 'uTwoSided', 'uBlossom', 'uBare',
   'uPhotoMix', 'uPhotoScale', 'uPhotoCrop', 'uPhotoMean', 'uPhotoTint', 'uPhotoCut', ...FOG_UNIFORM_NAMES]
 
 /**
@@ -296,6 +350,9 @@ export function foliageMaterial(scene, name, o = {}, textures = {}) {
   mat.setFloat('uSwayHeight', o.swayHeight ?? 12)
   mat.setFloat('uFlutter', o.flutter ?? 0)
   mat.setFloat('uAutumn', o.autumn ?? 0)
+  // the realms: does it blossom in Bloomvale, go bare in the Graves
+  mat.setFloat('uBlossom', o.blossom ?? 0)
+  mat.setFloat('uBare', o.bare ?? 0)
   mat.setFloat('uTintVar', o.tintVar ?? 0.22)
   mat.setFloat('uTrans', o.trans ?? 0)
   mat.setFloat('uLift', o.lift ?? 0.05)

@@ -32,6 +32,7 @@ import { foliageSuppression } from './biomes'
 import { getMountainFactor, terrainHeight, inRiverChannel, WATER_LEVEL } from './world'
 import { riverCenterX } from './river'
 import { inSiteFootprint } from './sites'
+import { realmForestScale, realmWeightsAt, inRealmFootprint } from './realms'
 
 const SEED = 9137
 
@@ -93,6 +94,11 @@ function lattice(x, z) {
   // thin on the mountains - only spruce gets up there (speciesAt)
   const mf = getMountainFactor(x, z)
   if (mf > 0.3) f *= lerp(1, 0.4, clamp01((mf - 0.3) / 0.4))
+  // each realm grows its own kind of wood (realms.js) - a jungle in the
+  // Tangle, groves in open flower meadow, sparse on the heights and in the
+  // graves - and nothing where a realm's landmark stands
+  f *= realmForestScale(x, z)
+  if (inRealmFootprint(x, z, 6)) f *= 0.2
   return clamp01(f * hub * (0.25 + 0.75 * keep))
 }
 
@@ -150,6 +156,10 @@ export function speciesAt(x, z, groundY = 0) {
   c = Math.max(c, smoothstep(30, 70, groundY) * 0.8)
   const mf = getMountainFactor(x, z)
   if (mf > 0.25) c = Math.max(c, clamp01((mf - 0.25) / 0.3))
+  // the Tangle is broadleaf jungle, the Heights pine and spruce
+  const rw = realmWeightsAt(x, z)
+  c *= 1 - rw.vine * 0.75
+  c = Math.max(c, rw.rocky * 0.8)
   // spruce or pine among the conifers - its own slower field
   const sp = smoothstep(0.4, 0.62, fbm(x * 0.0021 - 13.1, z * 0.0021 + 9.4, SEED + 12, 2))
   // birch: by the river and in its own bright stands

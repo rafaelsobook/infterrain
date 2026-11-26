@@ -4,10 +4,11 @@ import { biomeWeightsAt } from './biomes'
 import { lidHeightAt, setSiteGridStep } from './sites'
 import { drawnHeight } from './ground'
 import { riverCenterX, riverProfileAt } from './river'
-import { groundSplatMaps } from './textures'
+import { groundSplatMaps, groundDetailMaps } from './textures'
 import { setTerrainStep } from './river'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
 import { forestCover } from './forestmap'
+import { REALM_GLSL } from './realms'
 
 const LOG_PREFIX = '[infterrain]'
 
@@ -31,12 +32,17 @@ const VERT = /* glsl */`
   varying vec4 vSplat;
   varying vec4 vBiome;
   varying vec4 vBiome2;
+  // the realm coordinate (realms.js) - smooth over far more than a cell, so a
+  // vertex's own is as good as a pixel's
+  varying float vRealm;
+${REALM_GLSL}
   void main() {
     vPos        = (world * vec4(position, 1.0)).xyz;
     vNorm       = normalize(mat3(world) * normal);
     vSplat      = aSplat;
     vBiome      = aBiome;
     vBiome2     = aBiome2;
+    vRealm      = realmCoord(vPos.xz);
     gl_Position = worldViewProjection * vec4(position, 1.0);
   }
 `
@@ -50,14 +56,52 @@ const FRAG = /* glsl */`
   uniform sampler2D rockTex;
   uniform sampler2D rockTex2;
   uniform sampler2D roadTex;
+  uniform sampler2D cliffTex;
+  // the rocky realm's moss (grass2.jpg) between its stones (rockdirt = rock1.jpg)
+  uniform sampler2D mossTex;
+  // the bumps (normal maps, tangent space): grass (all three grasses),
+  // rockdirt, rockdirt2, the cliff rock
+  uniform sampler2D grassNrm;
+  uniform sampler2D rockNrm;
+  uniform sampler2D rockNrm2;
+  uniform sampler2D cliffNrm;
 
   uniform vec3  sunDir;
   uniform vec3  sunColor;
   uniform vec3  ambientColor;
   uniform float uDist;
   uniform float uTime;
+  // bumps drawn out to uNormalFar (0: none, and none sampled), uNormalStrength
+  // deep, catching uBumpLight of the sun; uNormalFlipY -1 for DirectX-style maps
+  uniform float uNormalFar;
+  uniform float uNormalStrength;
+  uniform float uBumpLight;
+  uniform float uNormalFlipY;
 ${FOG_UNIFORMS_GLSL}
 ${FOG_FACTOR_GLSL}
+  varying float vRealm;
+${REALM_GLSL}
+
+  // Sampling with gradients worked out ONCE for the whole pixel (WebGL2).
+  // Every layer and projection below is skipped where it adds nothing - on
+  // open grass that is 5 of the 6 layers and 2 of the 3 projections - and a
+  // texture read inside a branch can't find its own mip level reliably
+  // (neighbouring pixels may not have taken the branch). With the gradient
+  // handed in it doesn't need to: textureGrad is exact anywhere. It also
+  // keeps the jump in uv at a stochastic cell's border (each cell has its own
+  // offset) from passing for a huge gradient and picking the smallest mip.
+  #ifdef WEBGL2
+    #define TEX(s, uv, g) textureGrad(s, uv, (g).xy, (g).zw)
+  #else
+    #define TEX(s, uv, g) texture2D(s, uv)
+  #endif
+
+  // per pixel, set in main(): the projections' weights (those under 2% dropped),
+  // the world position's screen gradients on each projection's plane, and each
+  // projection's normal-map tilt as the layers add theirs in
+  vec3 tB;
+  vec4 gX, gY, gZ;
+  vec2 nAccX, nAccY, nAccZ;
 
   varying vec3 vPos;
   varying vec3 vNorm;
@@ -95,44 +139,231 @@ ${FOG_FACTOR_GLSL}
     return fract(sin(p) * 43758.5453);
   }
 
-  vec3 stochastic(sampler2D tex, vec2 wpos, float cellSize, float freq) {
-    vec2 c  = floor(wpos / cellSize);
-    vec2 fr = fract(wpos / cellSize);
-    vec2 bl = fr * fr * (3.0 - 2.0 * fr);
-    vec3 c00 = texture2D(tex, wpos * freq + hashCell(c             )).rgb;
-    vec3 c10 = texture2D(tex, wpos * freq + hashCell(c + vec2(1,0))).rgb;
-    vec3 c01 = texture2D(tex, wpos * freq + hashCell(c + vec2(0,1))).rgb;
-    vec3 c11 = texture2D(tex, wpos * freq + hashCell(c + vec2(1,1))).rgb;
-    return mix(mix(c00, c10, bl.x), mix(c01, c11, bl.x), bl.y);
+  // Anti-tiling: the plane is cut into cells, each drawing the picture at its
+  // own random offset, blended into its neighbours only in a band round the
+  // cell's border (STOCH_BAND either side of the middle line). The old blend
+  // ran across the whole cell, so every pixel averaged four offsets - four
+  // reads, and the picture's contrast averaged away with them, which on a
+  // normal map would have flattened the bumps to half. Now the middle of a
+  // cell is one read, its borders two, its corners four.
+  const float STOCH_BAND = 0.2;
+
+  // one layer on one projection plane: its colour, and - when nw > 0 - its
+  // normal map's tilt added into acc, weighted nw
+  vec3 stochastic(sampler2D tex, sampler2D nrm, vec2 p, vec4 g, float cellSize, float freq, float nw, inout vec2 acc) {
+    vec2 q  = p / cellSize;
+    vec2 c  = floor(q);
+    vec2 bl = smoothstep(0.5 - STOCH_BAND, 0.5 + STOCH_BAND, fract(q));
+    vec2 uv = p * freq;
+    vec4 gg = g * freq;
+    float w00 = (1.0 - bl.x) * (1.0 - bl.y), w10 = bl.x * (1.0 - bl.y);
+    float w01 = (1.0 - bl.x) * bl.y,         w11 = bl.x * bl.y;
+    vec2 o00 = hashCell(c), o10 = hashCell(c + vec2(1.0, 0.0));
+    vec2 o01 = hashCell(c + vec2(0.0, 1.0)), o11 = hashCell(c + vec2(1.0, 1.0));
+    bool bump = nw > 0.002;
+    vec3 col = vec3(0.0);
+    vec2 t = vec2(0.0);
+    if (w00 > 0.0) { col += TEX(tex, uv + o00, gg).rgb * w00; if (bump) t += TEX(nrm, uv + o00, gg).rg * w00; }
+    if (w10 > 0.0) { col += TEX(tex, uv + o10, gg).rgb * w10; if (bump) t += TEX(nrm, uv + o10, gg).rg * w10; }
+    if (w01 > 0.0) { col += TEX(tex, uv + o01, gg).rgb * w01; if (bump) t += TEX(nrm, uv + o01, gg).rg * w01; }
+    if (w11 > 0.0) { col += TEX(tex, uv + o11, gg).rgb * w11; if (bump) t += TEX(nrm, uv + o11, gg).rg * w11; }
+    if (bump) acc += (t * 2.0 - 1.0) * vec2(1.0, uNormalFlipY) * nw;
+    return col;
   }
 
-  vec3 triplanar(sampler2D tex, vec3 pos, vec3 blend, float cellSize, float freq) {
-    vec3 xCol = stochastic(tex, pos.yz, cellSize, freq);
-    vec3 yCol = stochastic(tex, pos.xz, cellSize, freq);
-    vec3 zCol = stochastic(tex, pos.xy, cellSize, freq);
-    return xCol * blend.x + yCol * blend.y + zCol * blend.z;
+  // a layer across the three projections, each skipped where it adds nothing
+  vec3 triplanar(sampler2D tex, sampler2D nrm, float cellSize, float freq, float nw) {
+    vec3 col = vec3(0.0);
+    if (tB.x > 0.0) col += stochastic(tex, nrm, vPos.yz, gX, cellSize, freq, nw * tB.x, nAccX) * tB.x;
+    if (tB.y > 0.0) col += stochastic(tex, nrm, vPos.xz, gY, cellSize, freq, nw * tB.y, nAccY) * tB.y;
+    if (tB.z > 0.0) col += stochastic(tex, nrm, vPos.xy, gZ, cellSize, freq, nw * tB.z, nAccZ) * tB.z;
+    return col;
   }
+
+  // how deep each kind of ground's bumps read. grassnormal.jpg is a gentle
+  // map (average tilt 0.13, the rock maps 0.25-0.39), so it is pushed harder
+  const float GRASS_BUMP = 1.6;
+  const float ROCK_BUMP  = 1.4;
 
   void main() {
-    vec3 tBlend = pow(abs(vNorm), vec3(4.0));
+    vec3 N = normalize(vNorm);
+    vec3 tBlend = pow(abs(N), vec3(4.0));
     tBlend /= dot(tBlend, vec3(1.0));
+    // the projections actually sampled: under 2% is dropped, and the rest
+    // renormalised by taking the 2% off each - continuous, no visible line
+    // where a projection starts to count
+    tB = max(tBlend - 0.02, 0.0);
+    tB /= dot(tB, vec3(1.0));
+  #ifdef WEBGL2
+    vec3 dpx = dFdx(vPos), dpy = dFdy(vPos);
+    gX = vec4(dpx.yz, dpy.yz);
+    gY = vec4(dpx.xz, dpy.xz);
+    gZ = vec4(dpx.xy, dpy.xy);
+  #else
+    gX = vec4(0.0); gY = gX; gZ = gX;
+  #endif
+    nAccX = vec2(0.0); nAccY = vec2(0.0); nAccZ = vec2(0.0);
+    float camD = length(vPos - uCamPos);
 
-    vec3 g1 = triplanar(grassTex,  vPos, tBlend, 48.0, 0.034);
-    vec3 g2 = triplanar(grassTex2, vPos, tBlend, 48.0, 0.034);
-    vec3 g3 = triplanar(grassTex3, vPos, tBlend, 48.0, 0.034);
+    // ── what this pixel needs, before any texture is read
+    float wE = vBiome.x;
+    float wT = vBiome.y;
+    float wM = vBiome.z;
+    float wC = vBiome.w;
+    float wN = vBiome2.x;
+    float wsum = wE + wT + wM + wC + wN;
 
-    float t1 = smoothstep(4000.0, 7000.0, uDist);
-    float t2 = smoothstep(13000.0, 17000.0, uDist);
-    vec3 cGrass = mix(mix(g1, g2, t1), g3, t2);
+    // the realms (realms.js): what this ring of the world has made of the
+    // native land - x vine, y garden, z rocky, w grave, and the alien world
+    vec4 rw = realmWeights(vRealm);
+    float rV = rw.x, rG = rw.y, rR = rw.z, rY = rw.w;
+    float rA = realmRamp(vRealm, 5.0);
+    // fine detail (grain, ivy, blossoms, cracks, spores) only near the camera:
+    // past ~110 it is smaller than a pixel and deep in the fog
+    float near = 1.0 - smoothstep(70.0, 110.0, camD);
+    bool fine = near > 0.0;
 
-    vec3 cRoad     = triplanar(roadTex,  vPos, tBlend, 36.0, 0.042);
-    vec3 cRockBase = triplanar(rockTex,  vPos, tBlend, 32.0, 0.095);
-    vec3 cRockDirt = triplanar(rockTex2, vPos, tBlend, 44.0, 0.060);
     float steepness = tBlend.x + tBlend.z;
     float rockBlend = steepness * smoothstep(15.0, 60.0, vPos.y) * 0.70;
-    vec3 cRock = mix(cRockBase, cRockDirt, rockBlend);
+    // the steepest faces are bare cliff rock (rock.jpg) - from ~37 degrees,
+    // all of it by ~48 (the 16 m ground grid rarely gets much steeper)
+    float cliffW = smoothstep(0.3, 0.65, steepness);
+    float highRock = smoothstep(90.0, 130.0, vPos.y) * 0.65;
+    float hr = highRock * (1.0 - vSplat.y);
+    float snowW = smoothstep(155.0, 185.0, vPos.y) * 0.50;
 
-    cRoad = cRoad * vec3(1.12, 0.98, 0.80);
+    // the bumps: full near the camera, gone by uNormalFar (and no normal map
+    // read past it); snow and sand lie smooth
+    float nFade = uNormalFar > 0.0 ? (1.0 - smoothstep(uNormalFar * 0.6, uNormalFar, camD)) * uNormalStrength : 0.0;
+    float bumpKeep = nFade * (1.0 - snowW) * (1.0 - wT * 0.85);
+
+    // ── grass - one of the three pictures, or two while one gives way to the
+    // next far from spawn (uDist - the same for every pixel, so these
+    // branches cost nothing); the grass bumps ride along with the first
+    float t1 = smoothstep(4000.0, 7000.0, uDist);
+    float t2 = smoothstep(13000.0, 17000.0, uDist);
+    float wG1 = (1.0 - t1) * (1.0 - t2), wG2 = t1 * (1.0 - t2), wG3 = t2;
+    vec3 cGrass = vec3(0.0);
+    // the rocky realm has stone and moss for ground instead of grass
+    float grassW = vSplat.x * (1.0 - rR);
+    if (grassW + wM + wN > 0.002) {
+      float nwG = grassW * (1.0 - hr) * bumpKeep * GRASS_BUMP;
+      if (wG1 > 0.0) { cGrass += triplanar(grassTex,  grassNrm, 48.0, 0.034, nwG) * wG1; nwG = 0.0; }
+      if (wG2 > 0.0) { cGrass += triplanar(grassTex2, grassNrm, 48.0, 0.034, nwG) * wG2; nwG = 0.0; }
+      if (wG3 > 0.0) { cGrass += triplanar(grassTex3, grassNrm, 48.0, 0.034, nwG) * wG3; }
+    }
+    // ── the Cragstone Heights: rock1 (rockdirt.jpg - an aerial picture of
+    // stony upland, laid out larger than on the slopes so its outcrops read
+    // as outcrops) with moss (grass2.jpg) between, the stone the most of it
+    if (vSplat.x * rR > 0.002) {
+      float stone = rockyStoneShare(vPos.xz);
+      float nwS = vSplat.x * rR * (1.0 - hr) * bumpKeep;
+      vec3 cStone = vec3(0.0), cMoss = vec3(0.0);
+      if (stone > 0.002) cStone = triplanar(rockTex, rockNrm, 40.0, 0.03, nwS * stone * ROCK_BUMP) * 1.15;
+      if (stone < 0.998) cMoss = triplanar(mossTex, grassNrm, 44.0, 0.06, nwS * (1.0 - stone) * GRASS_BUMP);
+      cGrass = mix(cGrass, mix(cMoss, cStone, stone) * vec3(1.04, 1.0, 0.94), rR);
+    }
+
+    // ── road - no bumps of its own; the sand reads its colour too
+    vec3 cRoad = vec3(0.0);
+    if (vSplat.y > 0.002 || wT > 0.003) cRoad = triplanar(roadTex, roadTex, 36.0, 0.042, 0.0) * vec3(1.12, 0.98, 0.80);
+
+    // ── rock: rockdirt, rockdirt2 up the steep high ground, cliff rock on the
+    // steepest faces. The ember and crystal lands read rockdirt's brightness
+    float needRock = vSplat.z + hr;
+    float nwR = (vSplat.z * (1.0 - hr) + hr) * bumpKeep * ROCK_BUMP;
+    float wBase = (1.0 - rockBlend) * (1.0 - cliffW), wDirt = rockBlend * (1.0 - cliffW);
+    vec3 cRockBase = vec3(0.0), cRockDirt = vec3(0.0), cCliff = vec3(0.0);
+    if ((needRock > 0.002 && wBase > 0.002) || wE > 0.003 || wC > 0.003) cRockBase = triplanar(rockTex, rockNrm, 32.0, 0.095, nwR * wBase);
+    if (needRock > 0.002 && wDirt > 0.002) cRockDirt = triplanar(rockTex2, rockNrm2, 44.0, 0.060, nwR * wDirt);
+    if (needRock > 0.002 && cliffW > 0.002) cCliff = triplanar(cliffTex, cliffNrm, 40.0, 0.07, nwR * cliffW);
+    vec3 cRock = mix(mix(cRockBase, cRockDirt, rockBlend), cCliff, cliffW);
+
+    // ── each realm's look, laid over the native land's grass and rock (the
+    // strange lands paint over it below, wherever they lie)
+    vec3 realmGlow = vec3(0.0);
+    vec3 alienPal = vec3(1.0);
+    if (rV > 0.002) {
+      // the Vinewood Tangle: lusher and darker, deep undergrowth in patches,
+      // and up close ivy - tendrils and leaves - creeping over it all
+      float und = vnoise(vPos.xz * 0.018) * 0.6 + vnoise(vPos.xz * 0.07 + 5.0) * 0.4;
+      vec3 lush = cGrass * vec3(0.6, 0.92, 0.5) + vec3(0.0, 0.018, 0.004);
+      lush = mix(lush, lush * vec3(0.62, 0.72, 0.6), smoothstep(0.45, 0.8, und));
+      if (fine) {
+        vec2 q = vPos.xz * 0.5;
+        float wv = vnoise(q * 0.45) * 3.0;
+        float l1 = abs(fract(q.x * 0.33 + wv) - 0.5);
+        float l2 = abs(fract(q.y * 0.29 - wv * 0.8 + 0.3) - 0.5);
+        float tendril = 1.0 - smoothstep(0.012, 0.04, min(l1, l2));
+        vec2 lc = floor(vPos.xz * 2.1);
+        float leafDot = step(0.45, hash21(lc)) * (1.0 - smoothstep(0.16, 0.34, length(fract(vPos.xz * 2.1) - 0.5)));
+        float ivy = max(tendril * 0.85, leafDot) * smoothstep(0.3, 0.6, und) * near;
+        lush = mix(lush, mix(vec3(0.07, 0.2, 0.05), vec3(0.2, 0.4, 0.1), hash21(lc + 3.0)), ivy);
+      }
+      cGrass = mix(cGrass, lush, rV);
+      cRock = mix(cRock, cRock * vec3(0.6, 0.86, 0.5), rV * 0.65);
+    }
+    if (rG > 0.002) {
+      // Bloomvale: fresher grass, and beds of flowers in bands of colour
+      // (realms.js bedPhase / bedMask - the flower props fill the same bands
+      // in the same colours up close). From afar a bed is its colour with
+      // leaves showing through, up close rows of blossom and rows of leaves,
+      // and between the beds wild flowers of every colour
+      vec3 fresh = cGrass * vec3(0.92, 1.16, 0.74) + vec3(0.012, 0.03, 0.0);
+      float bed = bedMask(vPos.xz);
+      float ph = bedPhase(vPos.xz);
+      vec3 bc = bedColor(floor(ph));
+      vec3 gg = mix(fresh, mix(fresh * 0.8, bc, 0.62), bed);
+      if (fine) {
+        float rows = abs(fract(ph * 5.0) - 0.5) * 2.0;
+        vec2 bp = vPos.xz * 2.6;
+        vec2 bcl = floor(bp);
+        vec2 bo = fract(bp) - 0.5 - (vec2(hash21(bcl + 1.7), hash21(bcl + 5.3)) - 0.5) * 0.5;
+        float blossom = 1.0 - smoothstep(0.11, 0.22, length(bo));
+        float inBed = bed * step(0.3, hash21(bcl)) * smoothstep(0.15, 0.45, rows);
+        float wild = (1.0 - bed) * step(0.86, hash21(bcl));
+        vec3 petal = mix(bedColor(floor(hash21(bcl + 3.1) * 6.0)), bc, bed);
+        gg = mix(gg, fresh * 0.62, bed * (1.0 - smoothstep(0.1, 0.4, rows)) * near);
+        gg = mix(gg, petal * 1.1, blossom * max(inBed, wild) * near);
+      }
+      cGrass = mix(cGrass, gg, rG);
+    }
+    if (rY > 0.002) {
+      // the Hollow Graves: the grass dead and grey, bare earth showing
+      // through, the stone gone cold
+      float l = luma(cGrass);
+      vec3 dead = vec3(l) * vec3(1.1, 0.98, 0.8) * 0.82 + vec3(0.02, 0.015, 0.0);
+      float soil = smoothstep(0.5, 0.78, vnoise(vPos.xz * 0.045 + 9.0));
+      dead = mix(dead, vec3(0.15, 0.12, 0.1) * (0.7 + l), soil * 0.65);
+      cGrass = mix(cGrass, dead, rY);
+      cRock = mix(cRock, vec3(luma(cRock)) * vec3(0.86, 0.9, 1.0), rY * 0.75);
+    }
+    if (rA > 0.002) {
+      // the Starfallen Beyond: violet, teal and rose for green, blue stone,
+      // and under it all a net of veins pulsing with light - brighter, and
+      // the net finer, the further from home (realmStrange)
+      float st = realmStrange(vRealm);
+      float hueF = vnoise(vPos.xz * 0.0035 + 3.0) * 0.6 + vnoise(vPos.xz * 0.013) * 0.4;
+      alienPal = mix(vec3(0.55, 0.3, 0.9), vec3(0.16, 0.74, 0.7), smoothstep(0.38, 0.62, hueF));
+      alienPal = mix(alienPal, vec3(0.92, 0.3, 0.6), smoothstep(0.68, 0.84, hueF) * 0.85);
+      cGrass = mix(cGrass, alienPal * (0.3 + luma(cGrass) * 1.5), rA);
+      cRock = mix(cRock, vec3(luma(cRock)) * vec3(0.42, 0.5, 0.92) * 1.5, rA);
+      cRoad = mix(cRoad, vec3(luma(cRoad)) * vec3(0.9, 0.8, 1.05), rA * 0.65);
+      vec2 vw = vPos.xz * 0.055 + vec2(vnoise(vPos.xz * 0.018), vnoise(vPos.xz * 0.018 + 4.0)) * 2.2;
+      vec2 cc = cells(vw);
+      float vein = 1.0 - smoothstep(0.0, 0.03 + 0.02 * st, cc.y - cc.x);
+      float pulse = 0.55 + 0.45 * sin(uTime * 1.2 + cc.x * 9.0 + vPos.x * 0.02);
+      vec3 vc = mix(vec3(0.25, 1.0, 0.9), vec3(1.0, 0.3, 0.85), smoothstep(0.3, 0.7, hueF));
+      realmGlow += vc * vein * pulse * rA * (0.55 + 0.45 * st) * 0.9;
+      cGrass *= 1.0 - vein * 0.15 * rA;
+      if (fine) {
+        // spores glowing in the moss
+        vec2 sc = floor(vPos.xz * 1.7);
+        float spot = step(0.93, hash21(sc + 7.0)) * (1.0 - smoothstep(0.06, 0.2, length(fract(vPos.xz * 1.7) - 0.5))) * near;
+        realmGlow += mix(vec3(0.4, 1.0, 0.8), vec3(1.0, 0.5, 0.9), hash21(sc)) * spot * rA * (0.5 + 0.5 * sin(uTime * 2.0 + hash21(sc + 2.0) * 30.0));
+      }
+    }
+
     float gv = 0.88 + vSplat.w * 0.24;
     cGrass *= gv;
 
@@ -140,30 +371,20 @@ ${FOG_FACTOR_GLSL}
              + cRoad  * vSplat.y
              + cRock  * vSplat.z;
 
-    float highRock = smoothstep(90.0, 130.0, vPos.y) * 0.65;
-    alb = mix(alb, cRock, highRock * (1.0 - vSplat.y));
-    float snowW = smoothstep(155.0, 185.0, vPos.y) * 0.50;
+    alb = mix(alb, cRock, hr);
     alb = mix(alb, vec3(0.88, 0.90, 0.94), snowW);
 
     // ── biomes (biomes.js) - recoloured from the textures already sampled
     // above rather than new ones, so a strange land costs arithmetic, not
     // twelve more texture taps per layer
-    float wE = vBiome.x;
-    float wT = vBiome.y;
-    float wM = vBiome.z;
-    float wC = vBiome.w;
-    float wN = vBiome2.x;
-    float wsum = wE + wT + wM + wC + wN;
-    vec3 glow = vec3(0.0);
+    // the realms' light - only on native land off the roads (a strange land
+    // keeps its own look, and a road reads as a road)
+    vec3 glow = realmGlow * (1.0 - clamp(wsum, 0.0, 1.0)) * (1.0 - vSplat.y * 0.6);
     if (wsum > 0.003) {
       // Each biome's look is worked out only where that biome is - they used
       // to be computed everywhere in the wilds and weighted to nothing, about
       // a hundred noise lookups a pixel. And the fine detail (grain, ripples,
-      // pebbles, cracks, blossoms, glints) only near the camera: past ~110
-      // it is smaller than a pixel and deep in the fog, so far ground pays
-      // for little more than its plain colour
-      float near = 1.0 - smoothstep(70.0, 110.0, length(vPos - uCamPos));
-      bool fine = near > 0.0;
+      // pebbles, cracks, blossoms, glints) only near the camera (near, fine)
       float detail = 0.5;
       if (fine && wE + wC > 0.003) detail = mix(0.5, vnoise(vPos.xz * 0.35) * 0.5 + vnoise(vPos.xz * 1.7) * 0.5, near);
       vec3 b = vec3(0.0);
@@ -258,6 +479,9 @@ ${FOG_FACTOR_GLSL}
       float litter = vnoise(vPos.xz * 0.55) * 0.6 + vnoise(vPos.xz * 2.1) * 0.4;
       vec3 floorC = mix(vec3(0.27, 0.22, 0.14), vec3(0.34, 0.32, 0.17), litter);
       floorC = mix(floorC, vec3(0.2, 0.28, 0.11), smoothstep(0.55, 0.8, vnoise(vPos.xz * 0.12 + 5.0)) * 0.7);
+      // litter of the realm's own trees - grey in the graves, alien further out
+      floorC = mix(floorC, vec3(luma(floorC)) * vec3(1.0, 0.94, 0.84), rY * 0.6);
+      floorC = mix(floorC, vec3(luma(floorC)) * alienPal * 1.9, rA);
       alb = mix(alb, mix(alb, floorC * 1.1, 0.55), canopy * 0.7);
       float dapple = smoothstep(0.35, 0.75, vnoise(vPos.xz * 0.19 + 13.0));
       shade = canopy * (0.2 - dapple * 0.16);
@@ -270,8 +494,20 @@ ${FOG_FACTOR_GLSL}
     float wet = 1.0 - smoothstep(wetLine - 0.2, wetLine + 1.6, vPos.y);
     alb = mix(alb, alb * vec3(0.52, 0.56, 0.5), wet * 0.85);
 
-    float hemi = dot(vNorm, normalize(sunDir)) * 0.32 + 0.68;
-    vec3 lit   = alb * (sunColor * hemi * (1.0 - shade) + ambientColor) + glow;
+    // ── light. The bumps: each projection's tilt laid onto the ground's own
+    // normal along that projection's two axes (a "UDN" blend - the plane's
+    // u and v run along world axes, so the tilt needs no tangent frame).
+    // The ground's broad soft light is kept as it was (0.68 + 0.32 n.l), and
+    // the bumps add the CHANGE in n.l they make, at uBumpLight - a fuller
+    // share of the sun than the soft light gives the land, or the detail
+    // would hardly read. Crevice walls see less of the sky (cavity).
+    vec3 L = normalize(sunDir);
+    vec3 Nb = N;
+    if (nFade > 0.0) Nb = normalize(N + vec3(nAccY.x + nAccZ.x, nAccX.x + nAccZ.y, nAccX.y + nAccY.y));
+    float ndl = dot(N, L);
+    float hemi = ndl * 0.32 + 0.68 + (dot(Nb, L) - ndl) * uBumpLight;
+    float cavity = mix(1.0, clamp(dot(Nb, N), 0.0, 1.0), 0.7);
+    vec3 lit   = alb * (sunColor * hemi * (1.0 - shade) + ambientColor * cavity) + glow;
 
     // fog.js owns the distance and curve maths, shared with grass.js so the
     // two cannot drift into fogging at different rates in the same scene
@@ -446,14 +682,45 @@ function groundVertex(wx, wz, slope) {
   return { splat: [w[0], w[1], w[2], tint], biome: a, biome2: b }
 }
 
+// ── The bumps (normal maps) - for every terrain material at once ───────────
+//   enabled   false: none drawn, and none of their textures read
+//   distance  drawn out to this from the camera, fading over its last 40% (140)
+//   strength  how deep they read (1)
+//   light     how much of the sun they catch (1)
+//   flipY     true for DirectX-style maps (green = down). The game's four are
+//             OpenGL-style (checked against their pictures), so false
+// A host's quality setting turns them down or off live, e.g.
+// setTerrainNormalMaps({ distance: 70 }) or setTerrainNormalMaps(false).
+const NORMAL_DEFAULTS = { enabled: true, distance: 140, strength: 1, light: 1, flipY: false }
+let normalState = { ...NORMAL_DEFAULTS }
+const terrainMats = new Set()
+
+function applyNormalState(mat) {
+  const s = normalState
+  mat.setFloat('uNormalFar', s.enabled && s.distance > 0 ? s.distance : 0)
+  mat.setFloat('uNormalStrength', s.strength)
+  mat.setFloat('uBumpLight', s.light)
+  mat.setFloat('uNormalFlipY', s.flipY ? -1 : 1)
+}
+
+/** true / false, or { enabled, distance, strength, light, flipY } - see NORMAL_DEFAULTS. */
+export function setTerrainNormalMaps(opts) {
+  if (typeof opts === 'boolean') normalState = { ...normalState, enabled: opts }
+  else if (opts && typeof opts === 'object') normalState = { ...normalState, enabled: opts.enabled ?? true, ...opts }
+  for (const mat of terrainMats) applyNormalState(mat)
+}
+export function getTerrainNormalMaps() { return { ...normalState } }
+
 function createMaterial(scene) {
   const mat = new ShaderMaterial('terrainMat', scene, {
     vertexSource:   VERT,
     fragmentSource: FRAG,
   }, {
     attributes: ['position', 'normal', 'aSplat', 'aBiome', 'aBiome2'],
-    uniforms:   ['worldViewProjection', 'world', 'sunDir', 'sunColor', 'ambientColor', 'uDist', 'uTime', ...FOG_UNIFORM_NAMES],
-    samplers:   ['grassTex', 'grassTex2', 'grassTex3', 'rockTex', 'rockTex2', 'roadTex'],
+    uniforms:   ['worldViewProjection', 'world', 'sunDir', 'sunColor', 'ambientColor', 'uDist', 'uTime',
+                 'uNormalFar', 'uNormalStrength', 'uBumpLight', 'uNormalFlipY', ...FOG_UNIFORM_NAMES],
+    samplers:   ['grassTex', 'grassTex2', 'grassTex3', 'rockTex', 'rockTex2', 'roadTex', 'cliffTex', 'mossTex',
+                 'grassNrm', 'rockNrm', 'rockNrm2', 'cliffNrm'],
   })
 
   const { grass, darkGrass1, darkGrass2, rockdirt, rockdirt2, road } = groundSplatMaps()
@@ -470,6 +737,21 @@ function createMaterial(scene) {
   mat.setTexture('rockTex',   rockdirt)
   mat.setTexture('rockTex2',  rockdirt2)
   mat.setTexture('roadTex',   road)
+
+  // the optional ones: stand-ins now, the real ones as they arrive
+  // (textures.js - a ShaderMaterial waits for every texture it holds)
+  const { flat, normals, cliff, moss } = groundDetailMaps()
+  mat.setTexture('cliffTex', rockdirt)
+  cliff?.whenReady(tex => mat.setTexture('cliffTex', tex))
+  mat.setTexture('mossTex', grass)
+  moss?.whenReady(tex => mat.setTexture('mossTex', tex))
+  for (const [sampler, key] of [['grassNrm', 'grass'], ['rockNrm', 'rockdirt'], ['rockNrm2', 'rockdirt2'], ['cliffNrm', 'cliff']]) {
+    if (flat) mat.setTexture(sampler, flat)
+    normals?.[key]?.whenReady(tex => mat.setTexture(sampler, tex))
+  }
+  terrainMats.add(mat)
+  mat.onDisposeObservable.add(() => terrainMats.delete(mat))
+  applyNormalState(mat)
 
   // Starting values only - syncTerrainLighting() and the per-frame block in
   // createOpenWorld both overwrite these from the host scene's real lights and
@@ -695,7 +977,9 @@ export function createInfiniteTerrain(scene, options = {}) {
     viewRadius   = 2,
     unloadRadius,
     verts        = 17,
+    normalMaps,
   } = options
+  if (normalMaps !== undefined) setTerrainNormalMaps(normalMaps)
   const VIEW_R   = viewRadius
   const UNLOAD_R = unloadRadius ?? (viewRadius + 2)
 

@@ -5,6 +5,7 @@ import { foliageSuppression } from './biomes'
 import { inSiteFootprint } from './sites'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
 import { setBushTexture, setTreeTexture } from './forest'
+import { REALM_GLSL, realmWeightsAt, inRealmFootprint } from './realms'
 
 const CHUNK_SIZE = 256
 
@@ -44,9 +45,13 @@ const GRASS_VERT = /* glsl */`
   uniform float uWindFar;
   varying vec2 vUV;
   varying vec3 vWorldPos;
+  varying float vRealm;
+${REALM_GLSL}
   void main() {
     vUV = uv;
     mat4 instanceWorld = mat4(world0, world1, world2, world3);
+    // the realm the plant grows in (realms.js), at its foot
+    vRealm = realmCoord(instanceWorld[3].xz);
     // world position kept as a varying so the fragment shader can measure its
     // distance to the camera for fog. This shader previously computed
     // gl_Position and discarded the world position, so grass had no way to fog
@@ -105,12 +110,27 @@ const GRASS_FRAG = /* glsl */`
   uniform sampler2D diffuseSampler;
   varying vec2 vUV;
   varying vec3 vWorldPos;
+  varying float vRealm;
 ${FOG_UNIFORMS_GLSL}
 ${FOG_FACTOR_GLSL}
+${REALM_GLSL}
   void main() {
     vec3 col = texture2D(diffuseSampler, vUV).rgb;
     float luma = dot(col, vec3(0.299, 0.587, 0.114));
     if (luma < 0.18) discard;
+    // each realm's grass (realms.js): deep green in the Tangle, dried on the
+    // Heights, dead and grey in the Graves, alien in the Beyond - as the
+    // ground under it is
+    vec4 rw = realmWeights(vRealm);
+    float rA = realmRamp(vRealm, 5.0);
+    col = mix(col, col * vec3(0.66, 0.92, 0.6), rw.x * 0.8);
+    col = mix(col, vec3(luma) * vec3(1.12, 1.0, 0.7), rw.z * 0.45);
+    col = mix(col, vec3(luma) * vec3(1.05, 0.95, 0.78) * 0.85, rw.w * 0.85);
+    if (rA > 0.0) {
+      float hueF = fract(sin(dot(floor(vWorldPos.xz * 0.02), vec2(12.9898, 78.233))) * 43758.5453);
+      vec3 pal = mix(vec3(0.62, 0.34, 1.0), vec3(0.2, 0.85, 0.8), step(0.5, hueF));
+      col = mix(col, pal * (0.25 + luma * 1.6), rA);
+    }
     // fog applied after the alpha-cutout discard above, so only pixels that
     // actually survive get tinted
     gl_FragColor = vec4(mix(col, uFogColor, fogFactor(vWorldPos)), 1.0);
@@ -173,6 +193,11 @@ function spawnChunkGrass(masters, ox, oz, verts) {
       if (inSiteFootprint(wx, wz, 2)) continue
       const crowded = foliageSuppression(wx, wz, 'grass')
       if (crowded > 0 && hash(a, b, 5) < crowded) continue
+      // sparser on the stony Heights and in the Graves, and none on a
+      // realm's landmark (realms.js)
+      const rw = realmWeightsAt(wx, wz)
+      if (hash(a, b, 6) < rw.rocky * 0.55 + rw.grave * 0.3 + rw.alien * 0.15) continue
+      if (inRealmFootprint(wx, wz, 1)) continue
       const hRaw = terrainHeight(wx, wz)
       if (hRaw < WATER_LEVEL + 1) continue
       const hX = terrainHeight(wx + 3, wz)

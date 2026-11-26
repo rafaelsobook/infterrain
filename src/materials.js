@@ -43,6 +43,8 @@ const VERT = /* glsl */`
   uniform float uTime;
   uniform float uSway;
   uniform float uSwayHeight;
+  uniform float uBob;
+  uniform float uSpin;
   varying vec3 vWorld;
   varying vec3 vNorm;
   varying vec3 vObj;
@@ -51,10 +53,25 @@ const VERT = /* glsl */`
   void main() {
 #ifdef INSTANCES
     mat4 w = mat4(world0, world1, world2, world3);
+#ifdef THIN_INSTANCES
+    w = world * w;
+#endif
 #else
     mat4 w = world;
 #endif
-    vec4 wp = w * vec4(position, 1.0);
+    // floating things (the realms' islands) turn slowly on their own axis and
+    // rise and fall, each out of step with the next
+    vec3 lp = position;
+    vec3 ln = normal;
+    float ph0 = w[3].x * 0.031 + w[3].z * 0.047;
+    if (uSpin != 0.0) {
+      float a = uTime * uSpin + ph0 * 7.0;
+      float ca = cos(a), sa = sin(a);
+      lp.xz = vec2(lp.x * ca - lp.z * sa, lp.x * sa + lp.z * ca);
+      ln.xz = vec2(ln.x * ca - ln.z * sa, ln.x * sa + ln.z * ca);
+    }
+    vec4 wp = w * vec4(lp, 1.0);
+    if (uBob > 0.0) wp.y += sin(uTime * 0.45 + ph0 * 11.0) * uBob;
     // wind - grows with height up the object, out of phase from one
     // instance to the next
     if (uSway > 0.0) {
@@ -65,7 +82,7 @@ const VERT = /* glsl */`
       wp.z += cos(uTime * 0.7 + ph) * uSway * 0.6 * h * h;
     }
     vWorld = wp.xyz;
-    vNorm = normalize(mat3(w) * normal);
+    vNorm = normalize(mat3(w) * ln);
     vObj = position;
     vObjN = normal;
 #ifdef VERTEXCOLOR
@@ -92,6 +109,7 @@ const FRAG = /* glsl */`
   uniform float uPulse;
   uniform float uTime;
   uniform float uFogScale;
+  uniform float uGlowSelf;
 ${FOG_UNIFORMS_GLSL}
 ${FOG_FACTOR_GLSL}
   varying vec3 vWorld;
@@ -116,14 +134,16 @@ ${FOG_FACTOR_GLSL}
     col += uRimColor * rim;
 
     float pulse = 1.0 + uPulse * sin(uTime * 1.6 + vWorld.x * 0.13 + vWorld.z * 0.11);
-    col += uGlowColor * vColor.a * pulse;
+    // the glow: the material's colour, and (uGlowSelf) the vertex's own -
+    // so one alien plant can glow teal at one tip and rose at the next
+    col += (uGlowColor + vColor.rgb * uGlowSelf) * vColor.a * pulse;
 
     gl_FragColor = vec4(mix(col, uFogColor, fogFactor(vWorld) * uFogScale), 1.0);
   }
 `
 
 const UNIFORMS = ['world', 'viewProjection', 'sunDir', 'sunColor', 'ambientColor', 'uTime', 'uTexScale', 'uTexMix', 'uLift',
-  'uRimColor', 'uRimPower', 'uGlowColor', 'uPulse', 'uSway', 'uSwayHeight', 'uFogScale', ...FOG_UNIFORM_NAMES]
+  'uRimColor', 'uRimPower', 'uGlowColor', 'uPulse', 'uSway', 'uSwayHeight', 'uFogScale', 'uGlowSelf', 'uBob', 'uSpin', ...FOG_UNIFORM_NAMES]
 
 /**
  * A prop material. Options (all optional):
@@ -133,6 +153,8 @@ const UNIFORMS = ['world', 'viewProjection', 'sunDir', 'sunColor', 'ambientColor
  *   glow      [r,g,b] times vertex alpha  pulse     0..1 glow throb
  *   sway      metres of wind at the top   swayHeight  where "the top" is
  *   lift      extra ambient               fogScale  1 normal, <1 cuts through fog
+ *   glowSelf  the vertex colour glows too, times its alpha (0)
+ *   bob       metres it rises and falls   spin      radians a second it turns
  *   backFaces true to draw both sides
  */
 export function propMaterial(scene, name, o = {}, textures = {}) {
@@ -152,6 +174,9 @@ export function propMaterial(scene, name, o = {}, textures = {}) {
   mat.setFloat('uSwayHeight', o.swayHeight ?? 10)
   mat.setFloat('uLift', o.lift ?? 0.05)
   mat.setFloat('uFogScale', o.fogScale ?? 1)
+  mat.setFloat('uGlowSelf', o.glowSelf ?? 0)
+  mat.setFloat('uBob', o.bob ?? 0)
+  mat.setFloat('uSpin', o.spin ?? 0)
   mat.setFloat('uTime', 0)
   mat.setVector3('sunDir', new Vector3(0.4, 1, 0.3).normalize())
   mat.setColor3('sunColor', new Color3(1, 0.98, 0.88))
