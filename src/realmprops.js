@@ -11,6 +11,7 @@ import { foliageMaterial } from './foliage'
 import { Batch } from './forest'
 import { Geo } from './geo'
 import * as F from './realmflora'
+import { bloomMaterial, disposeBloomSheets, sheetClumpGeo, giantSheetFlowerGeo, sideBloom, BloomGeo } from './bloomsheet'
 
 // ── The realms' props ───────────────────────────────────────────────────────
 //
@@ -52,8 +53,6 @@ const FAR_R_EXTRA = 2
 // them); the rest with the props' (materials.js)
 const MATS = {
   vine:     { foliage: true, sway: 0.25, swayHeight: 5, flutter: 0.045, trans: 0.6, texMix: 0.3 },
-  flower:   { foliage: true, sway: 0.1, swayHeight: 0.7, flutter: 0.025, trans: 0.75, texMix: 0, twoSided: true },
-  bloom:    { foliage: true, sway: 0.35, swayHeight: 8, flutter: 0.03, trans: 0.8, texMix: 0.12, twoSided: true, lift: 0.28 },
   granite:  { texture: 'rock', texScale: 0.3, texMix: 0.75, lift: 0.05 },
   sandrock: { texture: 'rock', texScale: 0.16, texMix: 0.8, lift: 0.06 },
   ruin:     { texture: 'stone', texScale: 0.5, texMix: 0.8, lift: 0.05 },
@@ -88,10 +87,18 @@ const KINDS = {
   vineArch: { realm: 'vine', cell: 30, chance: 0.42, variants: 4, mat: 'vine', lods: [240], scale: [0.9, 1.2], maxSlope: 0.3, body: true, road: 9,
     build: s => F.vineArchGeo(s) },
   // ── Bloomvale
-  flowers: { realm: 'garden', cell: 3.1, chance: 0, variants: 15, mat: 'flower', lods: [26, 55], scale: [0.85, 1.2], maxSlope: 0.55, dense: true, road: 4,
-    build: (s, v, lod) => F.flowerClumpGeo(s, v < 12 ? Math.floor(v / 2) : -1, lod) },
-  giantFlower: { realm: 'garden', cell: 40, chance: 0.3, variants: 5, mat: 'bloom', lods: [380], scale: [0.85, 1.25], maxSlope: 0.4, body: true, road: 10,
-    build: s => F.giantFlowerGeo(s) },
+  // (the flowers are the host's photos - options.flowerSheets - and only grow
+  // where there are some)
+  flowers: { realm: 'garden', cell: 2.6, chance: 0, variants: 15, sheetMat: 'flower', lods: [26, 55], scale: [0.85, 1.2], maxSlope: 0.55, dense: true, road: 4,
+    build: (s, v, lod, sheets) => {
+      const { name, tint } = flowerVariant(v, sheets)
+      return { ...sheetClumpGeo(sheets[name], s, { lod, tint }), sheet: name }
+    } },
+  giantFlower: { realm: 'garden', cell: 40, chance: 0.3, variants: 5, sheetMat: 'giant', lods: [380], scale: [0.85, 1.25], maxSlope: 0.4, body: true, road: 10,
+    build: (s, v, lod, sheets) => {
+      const name = sheets.rose && (v % 2 === 0 || !sheets.daisy) ? 'rose' : 'daisy'
+      return { ...giantSheetFlowerGeo(sheets[name], s), sheet: name }
+    } },
   // ── the Cragstone Heights
   boulder: { realm: 'rocky', cell: 13, chance: 0.45, variants: 6, mat: 'granite', lods: [210], scale: [0.8, 1.5], body: true, sink: 0.3,
     build: s => F.boulderGeo(s) },
@@ -128,6 +135,29 @@ const KINDS = {
 }
 const KIND_NAMES = Object.keys(KINDS)
 
+// the flowers off the host's sheets (bloomsheet.js): how each sways
+const SHEET_MATS = {
+  flower: { sway: 0.08, swayHeight: 0.6, trans: 0.65, lift: 0.06 },
+  giant:  { sway: 0.35, swayHeight: 8, trans: 0.8, lift: 0.22 },
+  arbor:  { sway: 0, trans: 0.6, lift: 0.08 },
+}
+// Bloomvale's beds (realms.js bedColorIndex 0..5, BED_COLORS): roses and
+// daisies in turn - the roses as the photo has them, the daisies white, cream
+// and blush. Wild flowers between the beds are daisies, a rose now and then.
+const BED_SHEET = ['rose', 'daisy', 'rose', 'daisy', 'rose', 'daisy']
+const DAISY_TINT = [null, [1, 1, 1], null, [1, 0.95, 0.8], null, [1, 0.87, 0.9]]
+// one variant's sheet and tint: v < 12 a bed's (two shapes each), 12..14 wild
+function flowerVariant(v, sheets) {
+  if (v < 12) {
+    const ci = Math.floor(v / 2)
+    const want = BED_SHEET[ci]
+    const name = sheets[want] ? want : (sheets.daisy ? 'daisy' : 'rose')
+    return { name, tint: name === 'daisy' ? (DAISY_TINT[ci] ?? [1, 1, 1]) : [1, 1, 1] }
+  }
+  const name = v === 14 && sheets.rose ? 'rose' : (sheets.daisy ? 'daisy' : 'rose')
+  return { name, tint: [1, 1, 1] }
+}
+
 // how far each landmark is drawn
 const LANDMARK_FAR = { ruin: 400, arbor: 380, circle: 520, cemetery: 360, crypt: 480, skystair: 1600 }
 
@@ -149,6 +179,11 @@ const UP = new Vector3(0, 1, 0)
  *   kinds           { flowers: 0.5, island: 0, ... } - per kind, 0 leaves it out
  *   landmarks       false: none of the set pieces
  *   propTextures    as createWorldFeatures'
+ *   flowerSheets    { daisy, rose } - Bloomvale's flowers, made of the host's
+ *                   own photos of flowers on black (bloomsheet.js says what a
+ *                   sheet is). Without any, Bloomvale has no flower props
+ *                   (the ground still paints its beds) and the arbors only
+ *                   leaves.
  *   focus           () => {x, z} - whose surroundings get bodies (default the
  *                   orbit camera's target, else the camera)
  *   onLandmarkBuilt (info) => {} - as each set piece streams in:
@@ -167,6 +202,7 @@ export function createRealmProps(scene, options = {}) {
     kinds: kindDensity = {},
     landmarks = true,
     propTextures = {},
+    flowerSheets = {},
     focus = null,
     onLandmarkBuilt,
   } = options
@@ -189,6 +225,19 @@ export function createRealmProps(scene, options = {}) {
   // all of them now, while the world loads - with their grain textures, the
   // first one met out in the world was a 25 ms hitch
   for (const name of Object.keys(MATS)) material(name)
+  // the flowers': one per sheet and way of swaying
+  const sheets = {}
+  for (const name of ['daisy', 'rose']) {
+    const sh = flowerSheets?.[name]
+    if (sh?.url && sh.size && (sh.faces?.length || sh.sides?.length) && sh.leaves) sheets[name] = { stem: [0.2, 0.3, 0.1], ...sh }
+  }
+  const hasSheets = Object.keys(sheets).length > 0
+  const sheetMaterial = (sheet, kind) => {
+    const key = `sheet_${sheet}_${kind}`
+    let m = mats.get(key)
+    if (!m) { m = bloomMaterial(scene, `${sheet}_${kind}`, sheets[sheet], SHEET_MATS[kind]); mats.set(key, m) }
+    return m
+  }
 
   // ── per kind, per variant: the batches (one a level of detail) and its info
   const variants = new Map()   // `${kind}:${v}` -> { lods: [Batch], info }
@@ -201,9 +250,10 @@ export function createRealmProps(scene, options = {}) {
       const lods = []
       let info = null
       for (let l = 0; l < spec.lods.length; l++) {
-        const built = spec.build(seed, v, l)
+        const built = spec.build(seed, v, l, sheets)
         if (l === 0) info = built
-        const mesh = built.geo.toMesh(`infterrain_realm_${kind}${v}_l${l}`, scene, material(spec.mat))
+        const mat = spec.sheetMat ? sheetMaterial(built.sheet, spec.sheetMat) : material(spec.mat)
+        const mesh = built.geo.toMesh(`infterrain_realm_${kind}${v}_l${l}`, scene, mat)
         lods.push(new Batch(mesh))
       }
       e = { lods, info }
@@ -303,6 +353,7 @@ export function createRealmProps(scene, options = {}) {
       if (!!spec.far !== (which === 'far')) continue
       const dens = density * (kindDensity[kind] ?? 1)
       if (dens <= 0) continue
+      if (spec.sheetMat && !hasSheets) continue
       // most chunks have none of a realm at all - a look at its corners and middle
       let any = false
       for (const [px, pz] of [[0.5, 0.5], [0, 0], [1, 0], [0, 1], [1, 1]])
@@ -406,7 +457,15 @@ export function createRealmProps(scene, options = {}) {
         break
       }
       case 'arbor': {
-        boxes = F.arborPlan(lm.seed).build(geo('wood'), geo('vine'), ground)
+        // its roses off the host's rose sheet (bloomsheet.js), turning to whoever looks
+        let bloom = null
+        if (sheets.rose) {
+          const roses = geos['sheet:rose:arbor'] = new BloomGeo(sheets.rose)
+          let k = lm.seed >>> 0 || 1
+          const r = () => { k ^= k << 13; k >>>= 0; k ^= k >>> 17; k ^= k << 5; k >>>= 0; return k / 4294967296 }
+          bloom = (x, y, z, width) => sideBloom(roses, x, y, z, width, r)
+        }
+        boxes = F.arborPlan(lm.seed).build(geo('wood'), geo('vine'), ground, bloom)
         break
       }
       case 'circle': {
@@ -440,7 +499,10 @@ export function createRealmProps(scene, options = {}) {
     const meshes = []
     for (const [name, g] of Object.entries(geos)) {
       if (!g.vertexCount) continue
-      const mesh = g.toMesh(`infterrain_realm_${lm.key}_${name}`, scene, material(name))
+      // 'sheet:<sheet>:<way it sways>' - flowers off a host's photo
+      const sheetOf = name.startsWith('sheet:') ? name.split(':') : null
+      const mat = sheetOf ? sheetMaterial(sheetOf[1], sheetOf[2]) : material(name)
+      const mesh = g.toMesh(`infterrain_realm_${lm.key}_${name.replace(/:/g, '_')}`, scene, mat)
       mesh.position.set(lm.x, 0, lm.z)
       mesh.rotation.y = lm.yaw
       mesh.isPickable = false
@@ -645,6 +707,7 @@ export function createRealmProps(scene, options = {}) {
       shapes.clear()
       for (const m of mats.values()) m.dispose()
       mats.clear()
+      disposeBloomSheets(scene)
     },
   }
 }

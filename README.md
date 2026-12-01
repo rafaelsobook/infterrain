@@ -64,9 +64,9 @@ const { chunks, mat } = await createOpenWorld(scene)
 | `options.ambience` | `boolean` | `true` | Particles in the air of each biome (embers and snow, glints, fireflies, seed-fluff, blowing sand). |
 | `options.forest` | `object` | `{}` | The forest's own options: `density` (1), `undergrowth`, `ambience`, `lightShafts` (all `true`), `focus` (`() => {x, z}`, whose surroundings get real trees and trunk bodies - default an orbit camera's target). See [Forest](#forest). |
 | `options.normalMaps` | `boolean \| object` | on, 140 m | The ground's bumps - see [Ground textures and bumps](#ground-textures-and-bumps). |
-| `options.realms` | `boolean \| object` | `true` | The realms' props, set pieces and alien sky - see [Realms](#realms). `false` for none of them (the ground, trees, grass and air still follow the realms); or `{ density, kinds, landmarks, sky, onLandmarkBuilt }`. |
+| `options.realms` | `boolean \| object` | `true` | The realms' props, set pieces and alien sky - see [Realms](#realms). `false` for none of them (the ground, trees, grass and air still follow the realms); or `{ density, kinds, landmarks, sky, onLandmarkBuilt, flowerSheets }` (`flowerSheets`: Bloomvale's flowers, from your own photos - see [Flowers from photos](#flowers-from-photos)). |
 
-Returns `{ chunks, mat, river, features, forest, realms }` — `chunks` is the live `Map` of currently-built chunk meshes, `mat` is the shared terrain `ShaderMaterial`, `river`, `features` and `forest` the streaming handles (each with `dispose()`; `forest.stats` reports what it is drawing), `realms` `{ props, sky }` (`props.stats`, `props.landmarks()`).
+Returns `{ chunks, mat, river, features, forest, realms, water }` — `chunks` is the live `Map` of currently-built chunk meshes, `mat` is the shared terrain `ShaderMaterial`, `river`, `features` and `forest` the streaming handles (each with `dispose()`; `forest.stats` reports what it is drawing), `realms` `{ props, sky }` (`props.stats`, `props.landmarks()`).
 
 ## Individual exports
 
@@ -134,7 +134,7 @@ The further you travel from the spawn (`SPAWN_X`, `SPAWN_Z` = 0, 500), the stran
 |---|---|---|
 | 0 | **The Heartlands** | nothing - the land as it always was |
 | 600 | **The Vinewood Tangle** | lusher, darker green with ivy creeping over the ground; dense broadleaf jungle, no autumn; lianas hanging from the trees and winding up their trunks; vines crawling along the ground, leafy vine arches; overgrown ruins; fireflies and falling leaves |
-| 1200 | **Bloomvale** | beds of flowers in bands of colour - red, yellow, pink, lavender, white, orange - curving across the land like bulb fields, wild flowers between; 3D flowers up close in the beds' own colours; trees in pink, white and violet blossom; flowers taller than a house; avenues of rose arches; drifting petals |
+| 1200 | **Bloomvale** | beds of flowers in bands curving across the land like bulb fields - rainbow roses and daisies in turn (magenta, violet, coral; white, cream, blush from afar), wild flowers between; up close the flowers themselves, made of the host's photos ([Flowers from photos](#flowers-from-photos)); trees in pink, white and violet blossom; flowers taller than a house; avenues of rose arches; drifting petals |
 | 1800 | **The Cragstone Heights** | the ground is stone and moss (`rockdirt.jpg` = the game's `rock1.jpg`, the most of it, and `grass2.jpg`); sparse pines and spruce; boulders, outcrops, standing stones, rock arches, cairns, stone circles; grit on the wind |
 | 2400 | **The Hollow Graves** | dead grey grass and bare earth; most broadleaf trees bare, the rest dying, dead snags; fenced cemeteries with lanterns and the odd mausoleum, crypts, little knots of graves, lone headstones; wisps and mist |
 | 3000 | **The Starfallen Beyond** | violet, teal and rose ground veined with pulsing light; alien-coloured trees glowing faintly; giant mushrooms, crystal spires, tentacle plants, glowing pods, black monoliths with burning runes; rocks and islands floating in the sky; skystairs - floating stepping stones spiralling up to an island; a ringed planet and two moons rising in the sky (seen first from the Graves); rising spores. Stranger still the further out (`realmStrangeness`). |
@@ -153,6 +153,44 @@ describeLocation(x, z)   // now names the realm too
 A host can use these for a "now entering" banner when `realmAt(...).key` changes, for enemies that grow harder further out (`index`, `strangeness`), or to put loot and monsters at the set pieces (`options.realms.onLandmarkBuilt` gets each one's `spots`: a skystair's summit, a crypt's door, a cemetery's heart).
 
 **What it costs.** The props stream round the camera like the forest - thin-instance batches per kind, variant and level of detail (a meadow of ten thousand flowers is a few draw calls), each variant built the first time it is needed, static bodies only within 70 m of the player. Measured in the demo lab on an Intel UHD at 1920x1080: the realms' props, set pieces and sky take 0.2-0.7 ms of GPU a frame; the terrain shader's realm work brings the ground to 2.2-4.6 ms at eye level in the outer realms (3.7 at home); no streaming step over 8 ms after the first one. The terrain shader takes ~2 s to compile the first time on Direct3D (keep `Effect.PersistentMode = true`).
+
+### Flowers from photos
+
+Bloomvale's flowers aren't modelled: they're made of your own photos of flowers shot on black ("sheets"), cut up and arranged by `bloomsheet.js`. Each head in a picture becomes a head on its own thin bending stem, and the picture's leaves become a spray at the clump's foot:
+- A **face** is a head seen from the front, like a daisy. It's laid on a small domed disc tipped up at the sky.
+- A **side** is a head or bud seen from the side, like a rose. It's a card that turns about its foot to face the camera, so the bloom always reads as the picture's own.
+
+Without sheets there are no flower props: the ground still paints its beds, and the arbors are only leaves.
+
+```js
+createOpenWorld(scene, trees, fake, glbs, {
+  realms: { flowerSheets: {
+    daisy: { url: 'flower1.jpg', size: [622, 1024],             // the picture and its size in pixels
+             faces: [[472, 555, 150], [174, 591, 148]],         // front-on heads: centre x, y and petal reach
+             leaves: [135, 765, 605, 1005],                     // the leaf spray's box
+             stem: [0.2, 0.27, 0.09], cut: 0.28 },              // stem colour; brightest channel that counts as flower
+    rose:  { url: 'rainbowflower.jpg', size: [1024, 1536],
+             sides: [{ box: [380, 92, 872, 432], foot: [585, 432] },               // side-on head: its box, and where the stem meets it
+                     { box: [272, 18, 386, 182], foot: [338, 180], bud: true }],
+             leaves: [40, 940, 920, 1530], stem: [0.24, 0.33, 0.13], cut: 0.1 },
+  } },
+})
+```
+
+What uses them:
+- **Beds** alternate roses and daisies (white, cream, blush), with daisies and the odd rose between the beds.
+- **Giant flowers** are a giant daisy or a giant rose.
+- **Arbors** are climbed by roses.
+
+How it's built:
+- The picture is keyed off its black once, on the CPU. Each backdrop pixel takes the colour of the nearest flower (pull-push), so far-off mipmaps stay the flower's colour instead of fading to dark or to the picture's average.
+- Each clump shape is one mesh with one material, thin-instanced and swaying in the same wind as the grass.
+- The far shape of a clump is the near one with stems left out, so nothing jumps at the switch.
+- Within ~45 m, where the flowers stand, the ground under a bed is its leaves and soil. The bed's colour is painted only further out.
+
+`sheetClumpGeo`, `giantSheetFlowerGeo`, `bloomMaterial`, `BloomGeo` and `sideBloom` are exported for your own planting, such as a set piece or a cinematic's foreground.
+
+Cost: in a dense bed, ~1.5 ms a frame on an Intel UHD at 1280x720 (86 → 76 fps uncapped).
 
 ## Forest
 

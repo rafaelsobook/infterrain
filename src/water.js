@@ -1,4 +1,4 @@
-import { Mesh, MeshBuilder, ShaderMaterial, VertexData, Vector3, Color3 } from '@babylonjs/core'
+import { Mesh, MeshBuilder, ShaderMaterial, VertexData, Vector3, Color3, RawTexture, Engine, Texture } from '@babylonjs/core'
 import { WATER_LEVEL, terrainHeight, riverStrength } from './world'
 import { riverCenterX, riverProfileAt } from './river'
 import { drawnHeight } from './ground'
@@ -47,6 +47,9 @@ const SHARED_FRAG_TOP = /* glsl */`
   uniform vec3  sunDir;
   uniform vec3  sunColor;
   uniform float uNearR;
+  uniform sampler2D uNightTex;
+  uniform float uNight;
+  uniform float uNightTile;
 ${FOG_UNIFORMS_GLSL}
 ${FOG_FACTOR_GLSL}
 
@@ -58,6 +61,14 @@ ${FOG_FACTOR_GLSL}
     vec2 u = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
                mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+
+  // the night surface - a host's texture, two layers of it drifting past each other
+  vec3 nightSurface(vec3 wpos) {
+    vec2 p = wpos.xz * uNightTile;
+    vec3 a = texture2D(uNightTex, p + vec2(0.011, 0.006) * uTime).rgb;
+    vec3 b = texture2D(uNightTex, p * 0.63 + vec2(0.37, 0.21) + vec2(-0.007, 0.009) * uTime).rgb;
+    return (a + b) * 0.65;
   }
 
   vec3 swampColor(vec3 wpos, out float ripple) {
@@ -104,6 +115,7 @@ const NEAR_FRAG = SHARED_FRAG_TOP + /* glsl */`
     float n = vnoise(vWorld.xz * 0.45 + vec2(uTime * 0.05, 0.0)) * 0.6 + vnoise(vWorld.xz * 1.9) * 0.4;
     float rim = (1.0 - smoothstep(0.0, 0.9, vDepth)) * smoothstep(0.45, 0.9, n);
     col = mix(col, vec3(0.26, 0.33, 0.15), rim * 0.45);
+    col = mix(col, nightSurface(vWorld), uNight);
     float a = smoothstep(0.0, 0.8, vDepth) * 0.9;
     a = max(a, rim * 0.5 * smoothstep(0.0, 0.12, vDepth));
     col = mix(col, uFogColor, fogFactor(vWorld));
@@ -129,6 +141,7 @@ const FAR_FRAG = SHARED_FRAG_TOP + /* glsl */`
     if (length(vWorld.xz - uCamPos.xz) <= uNearR) discard;
     float ripple;
     vec3 col = swampColor(vWorld, ripple);
+    col = mix(col, nightSurface(vWorld), uNight);
     col = mix(col, uFogColor, fogFactor(vWorld));
     gl_FragColor = vec4(col, 0.88);
   }
@@ -139,15 +152,28 @@ function waterMaterial(scene, name, vert, frag, attributes) {
     { vertexSource: vert, fragmentSource: frag },
     {
       attributes,
-      uniforms: ['worldViewProjection', 'world', 'uTime', 'sunDir', 'sunColor', 'uNearR', ...FOG_UNIFORM_NAMES],
+      uniforms: ['worldViewProjection', 'world', 'uTime', 'sunDir', 'sunColor', 'uNearR', 'uNight', 'uNightTile', ...FOG_UNIFORM_NAMES],
+      samplers: ['uNightTex'],
       needAlphaBlending: true,
     })
+  // no night surface until a host gives one (setNightSurface) - a dark teal pixel stands in
+  mat.setTexture('uNightTex', plainNight(scene))
+  mat.setFloat('uNight', 0)
+  mat.setFloat('uNightTile', 0.14)
   mat.setVector3('sunDir', new Vector3(0.4, 1, 0.3).normalize())
   mat.setColor3('sunColor', new Color3(1, 0.98, 0.88))
   mat.setFloat('uTime', 0)
   mat.setFloat('uNearR', NEAR_R)
   mat.backFaceCulling = false
   return mat
+}
+
+let plain = null
+function plainNight(scene) {
+  if (plain && plain.getScene() === scene && !plain.isDisposed?.()) return plain
+  plain = new RawTexture(new Uint8Array([18, 52, 60, 255]), 1, 1, Engine.TEXTUREFORMAT_RGBA, scene, false, false, Texture.NEAREST_SAMPLINGMODE)
+  plain.name = 'waterNightPlain'
+  return plain
 }
 
 // lake water stays out of the river's own channel - the river carries its
@@ -285,9 +311,24 @@ export function createWater(scene, options = {}) {
     }
   })
 
+  let night = 0
   return {
     far,
     chunks,
+    /**
+     * The lakes' night look: `texture` (a host's own - e.g. a still, dark water photo) drawn in two
+     * layers drifting past each other, `tile` repeats a metre. setNight(0..1) blends to it - 0 the
+     * lakes as by day, 1 all night surface (a day/night cycle drives it).
+     */
+    setNightSurface(texture, tile = 0.14) {
+      for (const m of [farMat, nearMat]) { m.setTexture('uNightTex', texture); m.setFloat('uNightTile', tile) }
+    },
+    setNight(v) {
+      v = Math.max(0, Math.min(1, v))
+      if (Math.abs(v - night) < 0.002) return
+      night = v
+      for (const m of [farMat, nearMat]) m.setFloat('uNight', v)
+    },
     dispose() {
       scene.onBeforeRenderObservable.remove(obs)
       for (const m of chunks.values()) m?.dispose()

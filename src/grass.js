@@ -217,6 +217,10 @@ function spawnChunkGrass(masters, ox, oz, verts) {
       inst.position.set(wx, hGround + finalScale / 2, wz)
       inst.rotation.y = hash(a, b, 4) * Math.PI * 2
       inst.isPickable = false
+      // placed for good (the sway is in the shader) - frozen, the engine stops re-checking
+      // every tuft's matrix each frame, and a host culling frozen meshes by their bounds
+      // (the vessel's tools/staticCulling.js) can leave the ones off screen out entirely
+      inst.freezeWorldMatrix()
       insts.push(inst)
     }
   })

@@ -81,8 +81,9 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
   }
 
   log('[infterrain] createWater: start')
+  let water = null
   try {
-    createWater(scene, { verts, viewRadius: options.viewRadius ?? 2 })
+    water = createWater(scene, { verts, viewRadius: options.viewRadius ?? 2 })
     log('[infterrain] createWater: done')
   } catch (err) {
     console.error('[infterrain] createWater: FAILED', err)
@@ -178,7 +179,7 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
   }
 
   log('[infterrain] createOpenWorld: done')
-  return { chunks, mat, river, features: world, forest, realms }
+  return { chunks, mat, river, features: world, forest, realms, water }
 }
 
 /**
@@ -243,6 +244,8 @@ export {
   REALM_KINDS, REALM_INFO, REALM_RING, LANDMARKS as REALM_LANDMARKS,
 } from './realms'
 export { createRealmProps } from './realmprops'
+// Bloomvale's photo flowers, for a host's own planting (a set piece, a cinematic's foreground)
+export { sheetClumpGeo, giantSheetFlowerGeo, bloomMaterial, BloomGeo, sideBloom } from './bloomsheet'
 export { createRealmSky } from './realmsky'
 export { DEFAULT_KEEP_CLEAR, setKeepClear } from './keepclear'
 // the road network itself - each road a polyline of {x, z} centreline points

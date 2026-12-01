@@ -1,6 +1,5 @@
 import { Matrix } from '@babylonjs/core'
 import { Geo, mixColor, rng } from './geo'
-import { BED_COLORS } from './realms'
 
 // ── The realms' props, as geometry ─────────────────────────────────────────
 //
@@ -269,140 +268,15 @@ export function ruinPlan(seed) {
 // BLOOMVALE
 // ════════════════════════════════════════════════════════════════════════
 
-const STEM = [0.2, 0.42, 0.12, 1]
-const STEM_DARK = [0.14, 0.32, 0.09, 1]
-const tint = (c, k) => [c[0] * k, c[1] * k, c[2] * k, c[3] ?? 1]
-
-// a flat flower - a star of petals round a yellow eye - facing up and out
-function flatFlower(g, x, y, z, size, petal, r, petals = 6) {
-  const tilt = (r() - 0.5) * 0.6, yaw = r() * TAU
-  const ct = Math.cos(tilt), st = Math.sin(tilt), cy = Math.cos(yaw), sy = Math.sin(yaw)
-  const toW = (px, pz, py = 0) => {
-    // tilted about x, then turned
-    const y1 = py * ct - pz * st, z1 = py * st + pz * ct
-    return [x + px * cy - z1 * sy, y + y1, z + px * sy + z1 * cy]
-  }
-  const ny = [-sy * st, ct, cy * st]
-  const center = g.vert(...toW(0, 0, size * 0.12), ny[0], ny[1], ny[2], [0.98, 0.82, 0.2, 1])
-  const ring = []
-  const n = petals * 2
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * TAU
-    const rad = (i % 2 ? 0.45 : 1) * size
-    ring.push(g.vert(...toW(Math.cos(a) * rad, Math.sin(a) * rad), ny[0], ny[1], ny[2], i % 2 ? tint(petal, 0.85) : petal))
-  }
-  for (let i = 0; i < n; i++) g.tri(center, ring[(i + 1) % n], ring[i])
-}
-
-// a tulip/poppy cup - petals rising round the top of the stem
-function cupFlower(g, x, y, z, size, petal, r) {
-  const n = 5
-  const lo = [], hi = []
-  const ph = r() * TAU
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * TAU + ph
-    lo.push(g.vert(x + Math.cos(a) * size * 0.25, y, z + Math.sin(a) * size * 0.25, Math.cos(a), -0.3, Math.sin(a), tint(petal, 0.7)))
-    hi.push(g.vert(x + Math.cos(a) * size * 0.62, y + size * 1.1, z + Math.sin(a) * size * 0.62, Math.cos(a), 0.4, Math.sin(a), petal))
-  }
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n
-    g.tri(lo[i], hi[i], lo[j]); g.tri(lo[j], hi[i], hi[j])
-  }
-}
-
-// a spike - lavender, lupin: little florets up the top of the stem
-function spikeFlower(g, x, y, z, size, petal, r) {
-  for (let k = 0; k < 6; k++) {
-    const t = k / 6
-    const rad = size * (0.32 - t * 0.18)
-    g.blob(x + (r() - 0.5) * 0.04, y + t * size * 1.8, z + (r() - 0.5) * 0.04, rad, rad * 1.1, rad, 0, tint(petal, 0.8 + t * 0.3))
-  }
-}
-
-const BED_SHAPE = ['cup', 'cup', 'cup', 'spike', 'flat', 'cup']   // red, yellow, pink, lavender, white, orange
-
-/**
- * A clump of flowers, ~1.6 m across. `color`: an index into BED_COLORS (a
- * bed's flowers, all one colour and shape) or -1 for wild ones, every colour.
- * lod 1 is a sparser, simpler clump for further off.
- */
-export function flowerClumpGeo(seed, color = -1, lod = 0) {
-  const r = rng(seed)
-  const g = new Geo()
-  const n = lod === 0 ? 15 + Math.floor(r() * 8) : 8
-  for (let i = 0; i < n; i++) {
-    const a = r() * TAU, d = Math.sqrt(r()) * 1.15
-    const x = Math.cos(a) * d, z = Math.sin(a) * d
-    const ci = color >= 0 ? color : Math.floor(r() * BED_COLORS.length)
-    const petal = [...BED_COLORS[ci].map(v => v * (0.85 + r() * 0.25)), 1]
-    const shape = color >= 0 ? BED_SHAPE[ci] : ['flat', 'cup', 'flat'][Math.floor(r() * 3)]
-    const h = 0.38 + r() * 0.38 + (shape === 'spike' ? 0.18 : 0)
-    const lean = [(r() - 0.5) * 0.12, (r() - 0.5) * 0.12]
-    if (lod === 0) g.tube([{ x, y: -0.05, z, r: 0.016 }, { x: x + lean[0], y: h, z: z + lean[1], r: 0.012 }], 3, STEM, { capEnd: false })
-    else g.tube([{ x, y: -0.05, z, r: 0.02 }, { x: x + lean[0], y: h, z: z + lean[1], r: 0.015 }], 3, STEM, { capEnd: false })
-    const hx = x + lean[0], hz = z + lean[1]
-    const size = 0.1 + r() * 0.06
-    if (shape === 'cup') cupFlower(g, hx, h, hz, size * 1.15, petal, r)
-    else if (shape === 'spike') spikeFlower(g, hx, h - 0.05, hz, size * 1.1, petal, r)
-    else flatFlower(g, hx, h, hz, size * 1.3, petal, r, lod === 0 ? 6 : 5)
-    // a leaf or two at the foot
-    if (lod === 0 && r() < 0.6) leaf(g, x + 0.06, 0.06, z, 0.12, STEM_DARK, r() * TAU, 0.2)
-  }
-  return { geo: g, height: 0.9, radius: 1.2 }
-}
-
-/**
- * A flower taller than a house - a stem like a young tree, broad leaves, a
- * head two to four metres across, the heart faintly lit after dark.
- */
-export function giantFlowerGeo(seed) {
-  const r = rng(seed)
-  const g = new Geo()
-  const H = 4.5 + r() * 4.5
-  const palettes = [
-    { petal: [0.98, 0.78, 0.15, 1], heart: [0.42, 0.22, 0.08, 1], n: 18 },  // a sunflower
-    { petal: [0.95, 0.45, 0.68, 1], heart: [1.0, 0.9, 0.55, 1], n: 7 },     // a great rose-pink bloom
-    { petal: [0.62, 0.42, 0.95, 1], heart: [1.0, 0.95, 0.7, 1], n: 6 },     // violet
-    { petal: [0.98, 0.97, 0.92, 1], heart: [1.0, 0.8, 0.25, 1], n: 12 },    // a white daisy the size of a cart
-  ]
-  const P = palettes[Math.floor(r() * palettes.length)]
-  const bend = [(r() - 0.5) * 1.2, (r() - 0.5) * 1.2]
-  const stem = []
-  for (let i = 0; i <= 10; i++) {
-    const t = i / 10
-    stem.push({ x: bend[0] * t * t, y: -0.3 + t * (H + 0.3), z: bend[1] * t * t, r: 0.26 - t * 0.12 })
-  }
-  g.tube(stem, 7, STEM, { capEnd: false })
-  // broad leaves up the stem
-  for (let k = 0; k < 4; k++) {
-    const t = 0.15 + k * 0.17
-    const p = stem[Math.round(t * 10)]
-    const a = r() * TAU, L = 1.2 + r() * 0.8
-    g.blob(p.x + Math.cos(a) * L * 0.7, p.y + 0.1, p.z + Math.sin(a) * L * 0.7, L, 0.1, L * 0.45, 1, [0.18, 0.4, 0.12, 1])
-  }
-  const top = stem[stem.length - 1]
-  const R = 1.1 + r() * 1.0
-  // the head faces up and a little out, toward where the stem leans
-  const tilt = 0.45 + r() * 0.3
-  const dir = Math.atan2(bend[1], bend[0])
-  const head = new Geo()
-  const center = head.vert(0, 0.15, 0, 0, 1, 0, [...P.heart.slice(0, 3), 0.6])
-  const ring = []
-  const n = P.n * 2
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * TAU
-    const rad = (i % 2 ? 0.42 : 1) * R
-    ring.push(head.vert(Math.cos(a) * rad, (i % 2 ? 0.05 : 0.25) * R, Math.sin(a) * rad, 0, 1, 0, i % 2 ? tint(P.petal, 0.8) : P.petal))
-  }
-  for (let i = 0; i < n; i++) head.tri(center, ring[(i + 1) % n], ring[i])
-  head.blob(0, 0.12, 0, R * 0.32, R * 0.12, R * 0.32, 1, [...P.heart.slice(0, 3), 0.5])
-  g.add(head, Matrix.RotationYawPitchRoll(0, 0, tilt).multiply(Matrix.RotationY(-dir)).multiply(Matrix.Translation(top.x, top.y, top.z)))
-  return { geo: g, height: H + R, radius: R, boxes: [{ x: 0, y: 1.2, z: 0, w: 0.6, h: 2.4, d: 0.6, yaw: 0 }] }
-}
+// The flowers themselves - the beds, the wild ones, the ones taller than a
+// house, the roses on the arbors - are made of the host's own photos of
+// flowers (bloomsheet.js), not modelled here.
 
 /**
  * A flower arbor: an avenue of arches - two posts and a beam each, roses
- * climbing all of it - over a path. A landmark (realmprops.js).
+ * climbing all of it - over a path. A landmark (realmprops.js). build()'s
+ * `bloom(x, y, z, width)` puts a rose there (bloomsheet.js sideBloom - none
+ * without a flower sheet: the arbor is then climbed by leaves alone).
  */
 export function arborPlan(seed) {
   const r = rng(seed)
@@ -410,9 +284,8 @@ export function arborPlan(seed) {
   const gap = 3.6
   const W = 2.6, H = 3.2
   const wood = [0.5, 0.42, 0.32, 0]
-  const rose = [[0.95, 0.3, 0.42, 1], [1, 0.85, 0.9, 1], [0.98, 0.6, 0.25, 1]][Math.floor(r() * 3)]
   return {
-    build(woodG, plantG, ground) {
+    build(woodG, plantG, ground, bloom = null) {
       const boxes = []
       for (let i = 0; i < n; i++) {
         const z = (i - (n - 1) / 2) * gap
@@ -425,7 +298,7 @@ export function arborPlan(seed) {
           // roses climbing it
           for (let y = ys[k] + 0.3; y < top; y += 0.35) {
             leaf(plantG, x + (r() - 0.5) * 0.3, y, zz + (r() - 0.5) * 0.3, 0.2, VINE_LEAF2, r() * TAU)
-            if (r() < 0.5) plantG.blob(x + (r() - 0.5) * 0.35, y + 0.1, zz + (r() - 0.5) * 0.35, 0.11, 0.09, 0.11, 0, rose)
+            if (r() < 0.5) { const bx = x + (r() - 0.5) * 0.35, bz = zz + (r() - 0.5) * 0.35; bloom?.(bx, y + 0.04, bz, 0.2) }
           }
         }
         // the arch over: a curved beam of three pieces
@@ -437,7 +310,7 @@ export function arborPlan(seed) {
           for (let m = 0; m < 3; m++) {
             const xx = lerp(x0, x1, r()), yy = lerp(y0, y1, r()) + 0.12
             leaf(plantG, xx, yy, z + (r() - 0.5) * 0.4, 0.22, r() < 0.5 ? VINE_LEAF : VINE_LEAF2, r() * TAU)
-            if (r() < 0.6) plantG.blob(xx, yy + 0.08, z + (r() - 0.5) * 0.4, 0.12, 0.1, 0.12, 0, rose)
+            if (r() < 0.6) { const bz = z + (r() - 0.5) * 0.4; bloom?.(xx, yy + 0.02, bz, 0.22) }
           }
         }
         // a garland swinging between this arch and the next
@@ -445,7 +318,7 @@ export function arborPlan(seed) {
           for (const x of [-W / 2, W / 2]) {
             const pts = strand([x, top - 0.1, z], [x, top - 0.1, z + gap], 6, [0, -0.6, 0], r() * 4, 0.03)
             plantG.tube(pts, 3, VINE_STEM, { capEnd: false })
-            for (const p of pts) if (r() < 0.7) plantG.blob(p.x, p.y - 0.05, p.z, 0.1, 0.08, 0.1, 0, rose)
+            for (const p of pts) if (r() < 0.7) bloom?.(p.x, p.y - 0.12, p.z, 0.18)
           }
         }
       }

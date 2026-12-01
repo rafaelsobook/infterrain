@@ -306,14 +306,17 @@ ${REALM_GLSL}
     if (rG > 0.002) {
       // Bloomvale: fresher grass, and beds of flowers in bands of colour
       // (realms.js bedPhase / bedMask - the flower props fill the same bands
-      // in the same colours up close). From afar a bed is its colour with
-      // leaves showing through, up close rows of blossom and rows of leaves,
-      // and between the beds wild flowers of every colour
+      // up close). From afar a bed is its colour with leaves showing through
+      // - but within ~45 m, where the flowers themselves stand (realmprops.js,
+      // the host's photos), the ground under them is their leaves and soil,
+      // the colour only a hint: painted petals under real ones read as
+      // dyed earth. Between the beds wild flowers of every colour
       vec3 fresh = cGrass * vec3(0.92, 1.16, 0.74) + vec3(0.012, 0.03, 0.0);
       float bed = bedMask(vPos.xz);
       float ph = bedPhase(vPos.xz);
       vec3 bc = bedColor(floor(ph));
-      vec3 gg = mix(fresh, mix(fresh * 0.8, bc, 0.62), bed);
+      float bedPaint = mix(0.1, 0.62, smoothstep(28.0, 58.0, camD));
+      vec3 gg = mix(fresh, mix(fresh * 0.74, bc, bedPaint), bed);
       if (fine) {
         float rows = abs(fract(ph * 5.0) - 0.5) * 2.0;
         vec2 bp = vPos.xz * 2.6;
@@ -324,7 +327,7 @@ ${REALM_GLSL}
         float wild = (1.0 - bed) * step(0.86, hash21(bcl));
         vec3 petal = mix(bedColor(floor(hash21(bcl + 3.1) * 6.0)), bc, bed);
         gg = mix(gg, fresh * 0.62, bed * (1.0 - smoothstep(0.1, 0.4, rows)) * near);
-        gg = mix(gg, petal * 1.1, blossom * max(inBed, wild) * near);
+        gg = mix(gg, petal * 1.1, blossom * max(inBed, wild) * near * mix(0.2, 1.0, smoothstep(20.0, 50.0, camD)));
       }
       cGrass = mix(cGrass, gg, rG);
     }

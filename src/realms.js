@@ -123,13 +123,16 @@ export function realmAt(x, z) {
 // strips of a bulb field, in patches with green meadow between. The ground
 // draws them from afar, the flower props (realmprops.js) fill them up close,
 // in the same colours. Sines again, so the GLSL agrees.
+// The flowers are the host's photos (bloomsheet.js): rainbow roses and daisies
+// in turn (realmprops.js BED_SHEET), so from afar a rose bed is one of the
+// colours its petals run through and a daisy bed white, cream or blush.
 export const BED_COLORS = [
-  [0.86, 0.1, 0.12],   // tulip red
-  [0.98, 0.8, 0.12],   // yellow
-  [0.96, 0.45, 0.7],   // pink
-  [0.55, 0.34, 0.88],  // lavender
-  [0.96, 0.95, 0.9],   // white
-  [0.98, 0.48, 0.1],   // poppy orange
+  [0.78, 0.34, 0.7],   // rainbow roses - magenta
+  [0.95, 0.95, 0.9],   // white daisies
+  [0.6, 0.38, 0.86],   // rainbow roses - violet
+  [0.97, 0.92, 0.72],  // cream daisies
+  [0.92, 0.5, 0.46],   // rainbow roses - coral
+  [0.97, 0.84, 0.88],  // blush daisies
 ]
 
 /** Where across the bands a point is - its integer part picks the band. */
