@@ -151,7 +151,6 @@ export function vineArchGeo(seed) {
   const peak = 3.2 + r() * 2.8
   const N = 26
   const boxes = []
-  const flowers = r() < 0.6 ? [[0.95, 0.45, 0.6, 1], [1, 0.92, 0.7, 1], [0.7, 0.5, 0.95, 1]][Math.floor(r() * 3)] : null
   for (let k = 0; k < 2; k++) {
     const ph = k * Math.PI + r()
     const R = 0.16 + r() * 0.08
@@ -170,7 +169,6 @@ export function vineArchGeo(seed) {
         const a = r() * TAU
         leaf(g, p.x + (r() - 0.5) * 0.4, p.y + Math.cos(a) * 0.3, p.z + Math.sin(a) * 0.35, 0.28 + r() * 0.15, r() < 0.5 ? VINE_LEAF : VINE_LEAF2, r() * TAU)
       }
-      if (flowers && r() < 0.35) g.blob(p.x, p.y + 0.15, p.z + (r() - 0.5) * 0.5, 0.13, 0.1, 0.13, 0, [...flowers.slice(0, 3), 1])
     }
   }
   // tendrils hanging from the arch
@@ -724,22 +722,6 @@ export function tentacleGeo(seed) {
     H = Math.max(H, h)
   }
   return { geo: g, height: H, radius: 1 }
-}
-
-/** Pods: bulbs on short stalks, glowing through their skins. */
-export function podGeo(seed) {
-  const r = rng(seed)
-  const g = new Geo()
-  const glow = ALIEN_GLOWS[Math.floor(r() * ALIEN_GLOWS.length)]
-  const n = 3 + Math.floor(r() * 4)
-  for (let i = 0; i < n; i++) {
-    const a = r() * TAU, d = r() * 1.1
-    const h = 0.4 + r() * 1.1, R = 0.25 + r() * 0.35
-    const x = Math.cos(a) * d, z = Math.sin(a) * d
-    g.tube([{ x, y: -0.1, z, r: 0.06 }, { x: x * 1.1, y: h, z: z * 1.1, r: 0.05 }], 4, [0.2, 0.25, 0.22, 0])
-    g.blob(x * 1.1, h + R * 0.8, z * 1.1, R, R * 1.25, R, 1, [...glow.map(c => c * 0.8 + 0.1), 0.85], (px, py, pz) => 0.95 + 0.08 * Math.sin(py * 12))
-  }
-  return { geo: g, height: 2, radius: 1.2 }
 }
 
 /** A monolith - a black obelisk, rune bands burning down it. Someone put it here. */

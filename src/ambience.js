@@ -8,7 +8,7 @@ import { realmWeightsAt } from './realms'
 //   emberfrost   embers rising off the lava - and snow falling through them
 //   crystal      glints of light hanging in the air
 //   skyneedle    fireflies
-//   cloudmeadow  seed-fluff drifting up off the puffballs
+//   cloudmeadow  seed-fluff drifting up off the meadow
 //   thornvine    sand blowing along the ground
 //
 // One particle system per kind, its emitter following the camera, its rate

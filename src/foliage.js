@@ -3,6 +3,7 @@ import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL } from './fog'
 import { propTexture, TEXTURE_MEAN } from './proctex'
 import { trackMaterial } from './materials'
 import { REALM_GLSL } from './realms'
+import { SURFACE_GLSL, SURFACE_SHIFT_GLSL, SURFACE_UNIFORMS, SURFACE_SAMPLERS, surfaceFor, applySurface } from './surface'
 
 // ── The forest's shader ─────────────────────────────────────────────────────
 //
@@ -24,7 +25,10 @@ import { REALM_GLSL } from './realms'
 //               broadleaf turned gold, orange and red (uAutumn) - the colour
 //               accents that make a wood memorable.
 //   BARK        procedural grain (proctex.js) on the wood, laid on in the
-//               tree's own space so fissures run up the trunk.
+//               tree's own space so fissures run up the trunk - or, where
+//               the host gave one (propTextures - surface.js), a real photo
+//               of bark and its normal map: the wood's own colour, and the
+//               sun catching its fissures up close.
 //   LEAF PHOTO  optional (setFoliagePhoto - the bushes and the trees' crowns,
 //               from the host's own leaf picture): the dense middle of a photo
 //               of leaves wrapped round the leaves, mirror-tiled so no seam
@@ -86,15 +90,26 @@ const VERT = /* glsl */`
   uniform float uBlossom;
   uniform float uBare;
   varying vec3 vWorld;
-  varying vec3 vNorm;
   varying vec3 vObj;
   varying vec3 vObjN;
   varying vec4 vColor;
   varying float vAutumn;
   varying float vShell;
   varying vec3 vGlow;
+#ifdef SURFACE
+  // the tree's own axes (x and y - z is their cross) to bring the bark's
+  // relief into the world (and its normal - there is no vNorm then), and in
+  // w how far its picture is shifted. vTube: geo.js's tube mapping
+  attribute vec3 aTube;
+  varying vec4 vM0;
+  varying vec4 vM1;
+  varying vec3 vTube;
+#else
+  varying vec3 vNorm;
+#endif
 ${NOISE_GLSL}
 ${REALM_GLSL}
+${SURFACE_SHIFT_GLSL}
   void main() {
 #ifdef INSTANCES
     mat4 w = mat4(world0, world1, world2, world3);
@@ -203,9 +218,17 @@ ${REALM_GLSL}
     }
 
     vWorld = wp.xyz;
+#ifndef SURFACE
     vNorm = nW;
+#endif
     vObj = position;
     vObjN = normal;
+#ifdef SURFACE
+    vTube = aTube;
+    vec3 sh = sfShift(root);
+    vM0 = vec4(w[0].xyz, sh.x);
+    vM1 = vec4(w[1].xyz, sh.y);
+#endif
     vColor = c;
     vAutumn = 0.0;
     if (autumnHere > 0.0 && leaf > 0.5) {
@@ -238,21 +261,40 @@ const FRAG = /* glsl */`
   uniform float uPhotoCut;
 ${FOG_UNIFORMS_GLSL}
 ${FOG_FACTOR_GLSL}
+${SURFACE_GLSL}
   varying vec3 vWorld;
-  varying vec3 vNorm;
   varying vec3 vObj;
   varying vec3 vObjN;
   varying vec4 vColor;
   varying float vAutumn;
   varying float vShell;
   varying vec3 vGlow;
+#ifdef SURFACE
+  varying vec4 vM0;
+  varying vec4 vM1;
+  varying vec3 vTube;
+  // the grain is skipped on the bark - read with its gradients, as it may be
+  // inside that branch
+  #define GRAIN(uv, gx, gy) SF_TEX(uTex, uv, vec4(gx, gy))
+#else
+  varying vec3 vNorm;
+  #define GRAIN(uv, gx, gy) texture2D(uTex, uv)
+#endif
   // the photo's crop, mirrored at every edge (a triangle wave, so no seam)
   vec3 photoAt(vec2 q) {
     vec2 m = abs(fract(q * 0.5) * 2.0 - 1.0);
     return texture2D(uPhoto, uPhotoCrop.xy + m * uPhotoCrop.zw).rgb;
   }
   void main() {
+#ifdef SURFACE
+    vec3 c0 = vM0.xyz;
+    vec3 c1 = vM1.xyz;
+    mat3 M = mat3(c0, c1, cross(c0, c1) / max(length(c0), 0.0001));
+    vec3 N0 = normalize(vObjN);
+    vec3 n = normalize(M * N0);
+#else
     vec3 n = normalize(vNorm);
+#endif
     vec3 v = normalize(uCamPos - vWorld);
     if (uTwoSided > 0.5 && dot(n, v) < 0.0) n = -n;
     float leaf = vColor.a;
@@ -261,9 +303,29 @@ ${FOG_FACTOR_GLSL}
     vec3 bw = pow(abs(normalize(vObjN)), vec3(4.0));
     bw /= dot(bw, vec3(1.0));
     vec3 p = vObj * uTexScale;
-    float g = texture2D(uTex, p.zy).r * bw.x + texture2D(uTex, p.xz).r * bw.y + texture2D(uTex, p.xy).r * bw.z;
-    g = mix(1.0, g / ${TEXTURE_MEAN.toFixed(3)}, uTexMix * (1.0 - leaf * 0.8));
+    float g = 1.0;
+#ifdef SURFACE
+    // the host's bark: its photo in metres whatever size the tree grew to,
+    // shifted its own way - on the wood, once it is in
+    vec3 q = (vObj * length(vM1.xyz) + vec3(vM0.w, vM1.w, vM0.w + vM1.w)) * uSfScale;
+    sfBegin(q, N0);
+    // a trunk, a limb, a vine: the bark running along it
+    sfTubeBegin(vTube, vWorld);
+  #ifdef WEBGL2
+    vec3 pdx = dFdx(p), pdy = dFdy(p);
+  #endif
+    bool bark = leaf < 0.5 && uSfMix > 0.0;
+    if (!bark) {
+#endif
+      g = GRAIN(p.zy, pdx.zy, pdy.zy).r * bw.x + GRAIN(p.xz, pdx.xz, pdy.xz).r * bw.y + GRAIN(p.xy, pdx.xy, pdy.xy).r * bw.z;
+      g = mix(1.0, g / ${TEXTURE_MEAN.toFixed(3)}, uTexMix * (1.0 - leaf * 0.8));
+#ifdef SURFACE
+    }
+#endif
     vec3 alb = vColor.rgb * g;
+#ifdef SURFACE
+    if (bark) alb = mix(vColor.rgb, sfAlbedo(sfOnTube > 0.5 ? sfTubePhoto() : sfPhoto(q), vColor.rgb), uSfMix);
+#endif
 
     // the leaf photo - its pattern and colour (uPhotoTint: how much the
     // plant's own colour instead), at the vertex colour's own brightness, and
@@ -300,10 +362,23 @@ ${FOG_FACTOR_GLSL}
 
     vec3 L = normalize(sunDir);
     float ndl = dot(n, L);
+    float cav = 1.0;
+#ifdef SURFACE
+    // the bark's relief, near enough to show: its fissures catch the sun,
+    // and hold some shade
+    if (leaf < 0.5) {
+      float k = sfReliefAt(length(uCamPos - vWorld));
+      if (k > 0.0) {
+        vec3 nr = sfOnTube > 0.5 ? sfTubeRelief(n, k) : normalize(M * sfRelief(q, N0, k));
+        ndl += (dot(nr, L) - ndl) * uSfBump;
+        cav = clamp(1.0 - (1.0 - dot(nr, n)) * 1.4, 0.55, 1.0);
+      }
+    }
+#endif
     float wrap = mix(0.3, 0.6, leaf);
     float diff = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
     float sky = 0.72 + 0.28 * n.y;
-    vec3 col = alb * (sunColor * (0.32 + 0.68 * diff) + ambientColor * sky + uLift);
+    vec3 col = alb * (sunColor * (0.32 + 0.68 * diff) * mix(1.0, cav, 0.5) + ambientColor * sky * cav + uLift);
 
     // the sun through the leaves
     float back = pow(clamp(dot(-v, L), 0.0, 1.0), 3.0) * leaf;
@@ -326,12 +401,19 @@ const UNIFORMS = ['world', 'viewProjection', 'sunDir', 'sunColor', 'ambientColor
  *   trans      sun-through-leaves strength       tintVar     brightness spread between trees
  *   texture    proctex.js grain for the wood     texScale, texMix
  *   lift       extra ambient                     twoSided    for thin things seen from both sides
+ *   surface    which of the host's surfaces (`textures` - surface.js) the
+ *              wood wears: a key, false for none ('bark' by default)
+ *   photoScale, photoTint, photoMix, relief, reliefFar, bumpLight - its own
+ *              take on that surface's
  */
 export function foliageMaterial(scene, name, o = {}, textures = {}) {
+  // the host's bark (or a vine's own - o.surface), if it gave one
+  const surface = surfaceFor(o, textures, 'bark')
   const mat = new ShaderMaterial(`infterrain_foliage_${name}`, scene, { vertexSource: VERT, fragmentSource: FRAG }, {
-    attributes: ['position', 'normal'],
-    uniforms: UNIFORMS,
-    samplers: ['uTex', 'uPhoto'],
+    attributes: surface ? ['position', 'normal', 'aTube'] : ['position', 'normal'],
+    uniforms: surface ? [...UNIFORMS, ...SURFACE_UNIFORMS] : UNIFORMS,
+    samplers: surface ? ['uTex', 'uPhoto', ...SURFACE_SAMPLERS] : ['uTex', 'uPhoto'],
+    defines: surface ? ['#define SURFACE'] : [],
   })
   const grain = propTexture(scene, o.texture ?? 'bark', textures)
   mat.setTexture('uTex', grain)
@@ -363,6 +445,7 @@ export function foliageMaterial(scene, name, o = {}, textures = {}) {
   mat.setColor3('sunColor', new Color3(1, 0.98, 0.88))
   mat.setColor3('ambientColor', new Color3(0.24, 0.35, 0.18))
   mat.backFaceCulling = !o.twoSided
+  if (surface) applySurface(scene, mat, surface, o)
   trackMaterial(scene, mat)
   return mat
 }

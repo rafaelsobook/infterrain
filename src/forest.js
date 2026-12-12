@@ -14,23 +14,41 @@ import { foliageSuppression } from './biomes'
 import { forestDensity, speciesAt, pickSpecies, ancientTreesIn, ROAD_CLEAR, ROAD_VERGE } from './forestmap'
 import { oakGeo, birchGeo, pineGeo, spruceGeo, elderGeo, bushGeo, fernGeo, logGeo, stumpGeo } from './treegeo'
 import { foliageMaterial, autumnAt, setFoliagePhoto, disposeFoliagePhoto } from './foliage'
+import { needleSheetUrl, NEEDLE_PHOTO } from './needles'
+import { isSurface } from './surface'
 import { realmWeightsAt, inRealmFootprint } from './realms'
 import { lianaGeo } from './realmflora'
 
 // THE LEAF PHOTOS, per scene: one for the bushes, one for the trees' crowns.
 // setBushTexture / setTreeTexture may come before the forest is grown (kept
 // until then) or after (laid on at once).
-const LEAF_PHOTOS = new WeakMap()   // scene -> { bush: {url, opts}, tree: {url, opts}, forests: Set of mats }
+// The conifers have their own: needles.js's sheet of spruce sprigs, unless
+// setConiferTexture says otherwise.
+const LEAF_PHOTOS = new WeakMap()   // scene -> { bush: {url, opts}, tree: {url, opts}, conifer: {url, opts} | null | 'needles', forests: Set of mats }
 const TREE_MATS = ['broadleaf', 'birch', 'conifer', 'elder']
 function leafPhotos(scene) {
   let entry = LEAF_PHOTOS.get(scene)
-  if (!entry) LEAF_PHOTOS.set(scene, entry = { bush: null, tree: null, forests: new Set() })
+  if (!entry) LEAF_PHOTOS.set(scene, entry = { bush: null, tree: null, conifer: 'needles', forests: new Set() })
   return entry
 }
+// the conifers' picture and its opts: the needles, a host's own, or none
+function coniferPhoto(entry) {
+  if (entry.conifer === 'needles') {
+    const url = needleSheetUrl()
+    return url ? { url, opts: NEEDLE_PHOTO } : null
+  }
+  return entry.conifer ? { url: entry.conifer.url, opts: { ...MATS.conifer.photo, ...entry.conifer.opts } } : null
+}
 // lay a forest's photos on its materials - each kind at its own size and tint (MATS[..].photo)
+// (and on the lianas' own materials, where they have them - their leaves are the tree's)
 function applyLeafPhotos(scene, mats, entry, which = null) {
   if (which !== 'tree') setFoliagePhoto(scene, mats.bush, entry.bush?.url, { ...MATS.bush.photo, ...entry.bush?.opts })
-  if (which !== 'bush') for (const name of TREE_MATS) setFoliagePhoto(scene, mats[name], entry.tree?.url, { ...MATS[name].photo, ...entry.tree?.opts })
+  if (which !== 'bush') {
+    for (const name of TREE_MATS) {
+      const photo = name === 'conifer' ? coniferPhoto(entry) : entry.tree && { url: entry.tree.url, opts: { ...MATS[name].photo, ...entry.tree.opts } }
+      for (const m of [mats[name], mats[`liana_${name}`]]) if (m) setFoliagePhoto(scene, m, photo?.url, photo?.opts)
+    }
+  }
 }
 
 /**
@@ -47,14 +65,26 @@ export function setBushTexture(scene, url, opts = {}) {
 }
 
 /**
- * The same for the trees' crowns - oak, birch, pine, spruce and the ancient
- * trees - each at its own leaf size, the conifers keeping their own
- * blue-green (the picture gives them only its pattern of leaf and shade).
- * opts override every species' own. null url: plain crowns again.
+ * The same for the broadleaf trees' crowns - oak, birch and the ancient
+ * trees - each at its own leaf size. opts override every species' own. null
+ * url: plain crowns again. (The pines and spruces wear needles - see
+ * setConiferTexture.)
  */
 export function setTreeTexture(scene, url, opts = {}) {
   const entry = leafPhotos(scene)
   entry.tree = url ? { url, opts } : null
+  for (const mats of entry.forests) applyLeafPhotos(scene, mats, entry, 'tree')
+}
+
+/**
+ * The pines' and spruces' crowns: 'needles' (the default) - needles.js's
+ * sheet of spruce sprigs, so their outlines break up into needles - or a
+ * picture of the host's own (url, opts as setTreeTexture's), or null for
+ * plain crowns. setTreeTexture leaves them alone.
+ */
+export function setConiferTexture(scene, url = 'needles', opts = {}) {
+  const entry = leafPhotos(scene)
+  entry.conifer = url === 'needles' ? 'needles' : url ? { url, opts } : null
   for (const mats of entry.forests) applyLeafPhotos(scene, mats, entry, 'tree')
 }
 import { shaftMaterial, shaftMesh } from './shafts'
@@ -132,8 +162,8 @@ const MATS = {
   birch:     { sway: 0.7, swayHeight: 11, flutter: 0.06, autumn: 1, trans: 1.0, texScale: 1.6, texMix: 0.35, lift: 0.07, blossom: 1, bare: 1, photo: { scale: 0.62, tint: 0.3 } },
   conifer:   { sway: 0.38, swayHeight: 16, flutter: 0.02, autumn: 0, trans: 0.35, texScale: 0.9, texMix: 0.6, photo: { scale: 0.8, tint: 1 } },
   elder:     { sway: 0.3, swayHeight: 34, flutter: 0.07, autumn: 0.35, trans: 0.95, texScale: 0.45, texMix: 0.7, tintVar: 0.1, blossom: 0.7, photo: { scale: 0.34, tint: 0.15 } },
-  bush:      { sway: 0.12, swayHeight: 1.6, flutter: 0.04, autumn: 1, trans: 0.5, texMix: 0, blossom: 0.3, bare: 0.6, photo: { scale: 0.9 } },
-  fern:      { sway: 0.14, swayHeight: 1, flutter: 0.035, autumn: 0.6, trans: 0.7, texMix: 0, twoSided: true },
+  bush:      { sway: 0.12, swayHeight: 1.6, flutter: 0.04, autumn: 1, trans: 0.5, texMix: 0, blossom: 0.3, bare: 0.6, photo: { scale: 0.9 }, surface: false },
+  fern:      { sway: 0.14, swayHeight: 1, flutter: 0.035, autumn: 0.6, trans: 0.7, texMix: 0, twoSided: true, surface: false },
   wood:      { texScale: 1.2, texMix: 0.7, tintVar: 0.25 },
 }
 
@@ -411,6 +441,9 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     lightShafts = true,
     focus = null,
     specialGlb = [],
+    // the host's surfaces (surface.js): 'bark' on the trees' wood, logs and
+    // stumps, 'vine' on the Tangle's lianas
+    propTextures = {},
   } = options
   const VIEW_R = viewRadius
   const UNLOAD_R = unloadRadius ?? viewRadius + 1
@@ -419,7 +452,14 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
 
   // ── materials and the meshes every tree is drawn with ──
   const mats = {}
-  for (const [name, o] of Object.entries(MATS)) mats[name] = foliageMaterial(scene, name, o)
+  for (const [name, o] of Object.entries(MATS)) mats[name] = foliageMaterial(scene, name, o, propTextures)
+  // the lianas wear the host's vine surface if it gave one - on a material of
+  // their own made with their tree's options, so they still bend in its wind
+  if (isSurface(propTextures.vine)) {
+    for (const name of ['broadleaf', 'birch', 'elder']) {
+      mats[`liana_${name}`] = foliageMaterial(scene, `liana_${name}`, { ...MATS[name], surface: 'vine' }, propTextures)
+    }
+  }
   // the leaf photos (setBushTexture, setTreeTexture), now or whenever they're set
   const photos = leafPhotos(scene)
   photos.forests.add(mats)
@@ -468,7 +508,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
       const info = kinds[kind][v].info
       const seed = (7001 + v * 131 + kind.length * 17) >>> 0
       const lods = LIANA_LODS.map((_, l) =>
-        new Batch(lianaGeo(seed, info, l).geo.toMesh(`infterrain_woods_liana_${kind}${v}_l${l}`, scene, mats[KINDS[kind].mat])))
+        new Batch(lianaGeo(seed, info, l).geo.toMesh(`infterrain_woods_liana_${kind}${v}_l${l}`, scene, mats[`liana_${KINDS[kind].mat}`] ?? mats[KINDS[kind].mat])))
       e = list[v] = { lods }
       batches.push(...lods)
     }

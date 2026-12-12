@@ -2,6 +2,7 @@ import { ShaderMaterial, Color3, Vector3 } from '@babylonjs/core'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
 import { syncTerrainLighting } from './terrain'
 import { propTexture, TEXTURE_MEAN } from './proctex'
+import { SURFACE_GLSL, SURFACE_SHIFT_GLSL, SURFACE_UNIFORMS, SURFACE_SAMPLERS, surfaceFor, applySurface } from './surface'
 
 // ── The props' shader ───────────────────────────────────────────────────────
 //
@@ -15,7 +16,9 @@ import { propTexture, TEXTURE_MEAN } from './proctex'
 // Colour comes from the geometry (geo.js bakes a per-vertex RGBA: rgb tint,
 // alpha a glow mask); the grain from a procedural texture (proctex.js) laid
 // on in object space on all three axes, so an instance carries its texture
-// with it however it is turned. Per material: a fresnel rim (ice, crystal),
+// with it however it is turned - or, where the host gave one, a real photo
+// and its normal map (surface.js: propTextures { color, normal }) - the
+// stone's own colour, and the sun catching its every crack. Per material: a fresnel rim (ice, crystal),
 // a glow colour scaled by the vertex glow mask (magma, crystal hearts), a
 // slow pulse, and wind sway for tall thin things.
 //
@@ -46,10 +49,22 @@ const VERT = /* glsl */`
   uniform float uBob;
   uniform float uSpin;
   varying vec3 vWorld;
-  varying vec3 vNorm;
   varying vec3 vObj;
   varying vec3 vObjN;
   varying vec4 vColor;
+#ifdef SURFACE
+  // the instance's own axes (turn and size, and its spin) to bring the
+  // relief into the world (and its normal - there is no vNorm then) - and
+  // in w, how far its picture is shifted. vTube: geo.js's tube mapping
+  attribute vec3 aTube;
+  varying vec4 vM0;
+  varying vec4 vM1;
+  varying vec4 vM2;
+  varying vec3 vTube;
+#else
+  varying vec3 vNorm;
+#endif
+${SURFACE_SHIFT_GLSL}
   void main() {
 #ifdef INSTANCES
     mat4 w = mat4(world0, world1, world2, world3);
@@ -82,9 +97,27 @@ const VERT = /* glsl */`
       wp.z += cos(uTime * 0.7 + ph) * uSway * 0.6 * h * h;
     }
     vWorld = wp.xyz;
+#ifndef SURFACE
     vNorm = normalize(mat3(w) * ln);
+#endif
     vObj = position;
     vObjN = normal;
+#ifdef SURFACE
+    vTube = aTube;
+    vec3 c0 = w[0].xyz;
+    vec3 c2 = w[2].xyz;
+    if (uSpin != 0.0) {
+      float a2 = uTime * uSpin + ph0 * 7.0;
+      float ca2 = cos(a2), sa2 = sin(a2);
+      vec3 t0 = c0 * ca2 + c2 * sa2;
+      c2 = c2 * ca2 - c0 * sa2;
+      c0 = t0;
+    }
+    vec3 sh = sfShift(w[3].xyz);
+    vM0 = vec4(c0, sh.x);
+    vM1 = vec4(w[1].xyz, sh.y);
+    vM2 = vec4(c2, sh.z);
+#endif
 #ifdef VERTEXCOLOR
     vColor = color;
 #else
@@ -112,22 +145,62 @@ const FRAG = /* glsl */`
   uniform float uGlowSelf;
 ${FOG_UNIFORMS_GLSL}
 ${FOG_FACTOR_GLSL}
+${SURFACE_GLSL}
   varying vec3 vWorld;
-  varying vec3 vNorm;
   varying vec3 vObj;
   varying vec3 vObjN;
   varying vec4 vColor;
+#ifdef SURFACE
+  varying vec4 vM0;
+  varying vec4 vM1;
+  varying vec4 vM2;
+  varying vec3 vTube;
+#else
+  varying vec3 vNorm;
+#endif
   void main() {
+#ifdef SURFACE
+    mat3 M = mat3(vM0.xyz, vM1.xyz, vM2.xyz);
+    vec3 N0 = normalize(vObjN);
+    vec3 n = normalize(M * N0);
+#else
     vec3 n = normalize(vNorm);
-    vec3 bw = pow(abs(normalize(vObjN)), vec3(4.0));
-    bw /= dot(bw, vec3(1.0));
-    vec3 p = vObj * uTexScale;
-    float d = texture2D(uTex, p.yz).r * bw.x + texture2D(uTex, p.xz).r * bw.y + texture2D(uTex, p.xy).r * bw.z;
-    d = mix(1.0, d / ${TEXTURE_MEAN.toFixed(3)}, uTexMix);
-    vec3 alb = vColor.rgb * d;
+#endif
+    vec3 L = normalize(sunDir);
+    float hemi = dot(n, L) * 0.32 + 0.68;
+    float cav = 1.0;
+    vec3 alb;
+#ifdef SURFACE
+    // the photo, in metres whatever size this one was grown to, shifted its
+    // own way - in place of the grain once it is in
+    vec3 q = (vObj * length(vM1.xyz) + vec3(vM0.w, vM1.w, vM2.w)) * uSfScale;
+    sfBegin(q, N0);
+    // a tube (a beam, a vine, a rope) has the picture running along it
+    sfTubeBegin(vTube, vWorld);
+    if (uSfMix > 0.0) {
+      vec3 ph = sfOnTube > 0.5 ? sfTubePhoto() : sfPhoto(q);
+      alb = mix(vColor.rgb, sfAlbedo(ph, vColor.rgb), uSfMix);
+    } else {
+#endif
+      vec3 bw = pow(abs(normalize(vObjN)), vec3(4.0));
+      bw /= dot(bw, vec3(1.0));
+      vec3 p = vObj * uTexScale;
+      float d = texture2D(uTex, p.yz).r * bw.x + texture2D(uTex, p.xz).r * bw.y + texture2D(uTex, p.xy).r * bw.z;
+      d = mix(1.0, d / ${TEXTURE_MEAN.toFixed(3)}, uTexMix);
+      alb = vColor.rgb * d;
+#ifdef SURFACE
+    }
+    // the relief, near enough to show: its bumps catch the sun harder than
+    // the soft light the face itself gets, and the hollows hold some shade
+    float k = sfReliefAt(length(uCamPos - vWorld));
+    if (k > 0.0) {
+      vec3 nr = sfOnTube > 0.5 ? sfTubeRelief(n, k) : normalize(M * sfRelief(q, N0, k));
+      hemi += (dot(nr, L) - dot(n, L)) * uSfBump;
+      cav = clamp(1.0 - (1.0 - dot(nr, n)) * 1.4, 0.55, 1.0);
+    }
+#endif
 
-    float hemi = dot(n, normalize(sunDir)) * 0.32 + 0.68;
-    vec3 col = alb * (sunColor * hemi + ambientColor + uLift);
+    vec3 col = alb * (sunColor * hemi * mix(1.0, cav, 0.5) + ambientColor * cav + uLift);
 
     vec3 v = normalize(uCamPos - vWorld);
     float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), uRimPower);
@@ -156,12 +229,18 @@ const UNIFORMS = ['world', 'viewProjection', 'sunDir', 'sunColor', 'ambientColor
  *   glowSelf  the vertex colour glows too, times its alpha (0)
  *   bob       metres it rises and falls   spin      radians a second it turns
  *   backFaces true to draw both sides
+ *   surface   which of the host's surfaces (`textures` - surface.js) it wears:
+ *             a key, false for none (its `texture` key by default)
+ *   photoScale, photoTint, photoMix, relief, reliefFar, bumpLight - this
+ *             material's own take on its surface's (see surface.js)
  */
 export function propMaterial(scene, name, o = {}, textures = {}) {
+  const surface = surfaceFor(o, textures)
   const mat = new ShaderMaterial(`infterrain_${name}`, scene, { vertexSource: VERT, fragmentSource: FRAG }, {
-    attributes: ['position', 'normal'],
-    uniforms: UNIFORMS,
-    samplers: ['uTex'],
+    attributes: surface ? ['position', 'normal', 'aTube'] : ['position', 'normal'],
+    uniforms: surface ? [...UNIFORMS, ...SURFACE_UNIFORMS] : UNIFORMS,
+    samplers: surface ? ['uTex', ...SURFACE_SAMPLERS] : ['uTex'],
+    defines: surface ? ['#define SURFACE'] : [],
   })
   mat.setTexture('uTex', propTexture(scene, o.texture ?? 'plain', textures))
   mat.setFloat('uTexScale', o.texScale ?? 0.25)
@@ -182,6 +261,8 @@ export function propMaterial(scene, name, o = {}, textures = {}) {
   mat.setColor3('sunColor', new Color3(1, 0.98, 0.88))
   mat.setColor3('ambientColor', new Color3(0.24, 0.35, 0.18))
   mat.backFaceCulling = !o.backFaces
+  // a real photo and normal map (surface.js), once they are in
+  if (surface) applySurface(scene, mat, surface, o)
   trackMaterial(scene, mat)
   return mat
 }

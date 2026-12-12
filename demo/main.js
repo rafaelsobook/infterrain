@@ -108,7 +108,11 @@ await inf.createOpenWorldGrass(scene, [
   { texturePath: './images/textures/grass/flower1.jpg', qnty: 10, size: 'small' },
   { texturePath: './images/textures/grass/grass2_black.jpg', qnty: 10, size: 'medium' },
   { texturePath: './images/textures/grass/bush1.jpg', qnty: 10, size: 'large' },
-], { viewRadius: 1, verts: VERTS })
+], {
+  viewRadius: 1, verts: VERTS,
+  // the forests' thick grass and tall stands (forestgrass.js), as the game grows them
+  forestGrass: { textures: ['./images/textures/grass/grass2_black.jpg', './images/textures/grass/grass_black.jpg'] },
+})
 
 // ── the stand-in player: createcharacter.js's box body + inputMovement.js ──
 const BODY_H = 1.5

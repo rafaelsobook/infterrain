@@ -58,9 +58,9 @@ const { chunks, mat } = await createOpenWorld(scene)
 | `options.physics` | `boolean` | `true` | Static box colliders for the features, when the scene runs Babylon's v2 physics (Havok). Ignored without a physics engine. |
 | `options.cameraPassMask` | `number` | `1 << 30` | Collision-filter membership bit put on colliders a follow camera should see through (clouds, stair rails, thin trunks). |
 | `options.keepClear` | `{x, z, r}[]` | vessel sites | Circles nothing new may touch - see [Keeping a host's places clear](#keeping-a-hosts-places-clear). |
-| `options.propTextures` | `object` | procedural | Image paths to use instead of the built-in grain: `{ stone, rock, wood, bark, ice, cactus, cloud }`. |
+| `options.propTextures` | `object` | procedural | Per key - `rock`, `cliff`, `stone`, `wood`, `bark`, `vine`, `ice`, `cactus`, `cloud` - an image path (a grain instead of the built-in one) or a **surface**: a real photo and its normal map, `{ color, normal, scale, tint, relief, far, flipY, tubeScale }` - see [Real surfaces](#real-surfaces). |
 | `options.onFeatureBuilt` | `(info) => void` | — | Called as each special place streams in: `{ kind, key, x, y, z, spots }`. |
-| `options.scatterDensity` | `object` | `{}` | Multiplier per growth kind, e.g. `{ crystal: 0.5, cactus: 0 }`; 0 leaves that kind out. Kinds: icewood, obsidian, cactus, thornvine, sandstone, crystal, palestone, skyneedle, glowcap, puffball, cloudlet. |
+| `options.scatterDensity` | `object` | `{}` | Multiplier per growth kind, e.g. `{ crystal: 0.5, cactus: 0 }`; 0 leaves that kind out. Kinds: icewood, obsidian, cactus, thornvine, sandstone, crystal, palestone, skyneedle, glowcap, cloudlet. |
 | `options.ambience` | `boolean` | `true` | Particles in the air of each biome (embers and snow, glints, fireflies, seed-fluff, blowing sand). |
 | `options.forest` | `object` | `{}` | The forest's own options: `density` (1), `undergrowth`, `ambience`, `lightShafts` (all `true`), `focus` (`() => {x, z}`, whose surroundings get real trees and trunk bodies - default an orbit camera's target). See [Forest](#forest). |
 | `options.normalMaps` | `boolean \| object` | on, 140 m | The ground's bumps - see [Ground textures and bumps](#ground-textures-and-bumps). |
@@ -92,7 +92,9 @@ import {
 - **`createWorldFeatures(scene, terrainMat, options)`** — biome props, lava and special places, for a custom setup (`createOpenWorld` calls it for you). Same options as `createOpenWorld`'s feature options.
 - **`surfaceHeight(x, z)`** — `terrainHeight`, except over a well's lid, where it is the lid.
 - **`createForest(scene, treePaths, fakeTreePath, verts, options)`** / **`createOpenWorldGrass(...)`** — vegetation. `options` are `options.forest`'s plus `viewRadius`, `physics` and `cameraPassMask`.
-- **Leaf pictures on bushes and trees:** crowns and bushes are plain colour unless given a picture of leaves (a cutout on black works). Trees: `createOpenWorld(..., { treeTexturePath: './images/leaves.jpg' })` or `setTreeTexture(scene, url, opts)`. Bushes: an entry `{ bushTexturePath: './images/leaves.jpg' }` in `createOpenWorldGrass`'s types (or `createOpenWorld`'s `bushTexturePath`, or `setBushTexture(scene, url, opts)`). The picture's densest middle is mirror-tiled round each crown at the crown's own brightness; its black becomes the shade inside the plant, and is cut out of the outer leaf layers (shells), so outlines are leaves, not facets. Conifers keep their own colour and take only the pattern; autumn groves and berries keep theirs. `opts`: `scale` (repeats per metre), `crop` (`[u0, v0, w, h]`), `tint` (0 the picture's colour .. 1 the plant's), `cut` (how dark counts as a gap, 0.42), `mix`. Before or after the forest is grown, either way.
+- **Forest grass and tall stands:** `createOpenWorldGrass(scene, types, { forestGrass: { textures: ['./grass1.jpg', './grass2.jpg'] } })` (or `createForestGrass(scene, opts)`) grows a thick floor of grass through every wood and along its edges, and here and there a stand of tall grass (1.25 - 1.7 m) that parts round the player (an orbit camera's target, or `opts.focus`). Tufts on black are cut out and packed several to a clump into an atlas; one thin-instanced mesh, `master_grass_forest`, refilled as the camera moves, thinning from `near` (18 m) and gone by `far` (55). Other opts: `density` (tufts a m², 1.8), `tall` (0..1), `height`, `tallHeight`, `brightness`, `verts`. `setForestGrass({ density, range })` thins it live for a graphics setting (the same numbers again do nothing).
+- **Leaf pictures on bushes and trees:** crowns and bushes are plain colour unless given a picture of leaves (a cutout on black works). Trees: `createOpenWorld(..., { treeTexturePath: './images/leaves.jpg' })` or `setTreeTexture(scene, url, opts)`. Bushes: an entry `{ bushTexturePath: './images/leaves.jpg' }` in `createOpenWorldGrass`'s types (or `createOpenWorld`'s `bushTexturePath`, or `setBushTexture(scene, url, opts)`). The picture's densest middle is mirror-tiled round each crown at the crown's own brightness; its black becomes the shade inside the plant, and is cut out of the outer leaf layers (shells), so outlines are leaves, not facets. Autumn groves and berries keep their own colour. `opts`: `scale` (repeats per metre), `crop` (`[u0, v0, w, h]`), `tint` (0 the picture's colour .. 1 the plant's), `cut` (how dark counts as a gap, 0.42), `mix`. Before or after the forest is grown, either way.
+- **Needles on the conifers:** pines and spruces don't take the tree picture - they wear a sheet of spruce sprigs drawn on a canvas at start-up (`needles.js`, about 0.15 s once), its black cut out of their leaf shells the same way, so their outlines break up into needles; each spruce tier also hangs a ragged fringe of needles off its rim, so the tiers don't read as plates. They keep their own colour. `setConiferTexture(scene, url, opts)` lays a picture of your own on them instead, `setConiferTexture(scene, null)` leaves them plain, `setConiferTexture(scene)` goes back to the needles.
 - **`forestDensity(x, z)`**, **`forestCover(x, z)`**, **`speciesAt(x, z, groundY)`**, **`ancientTreesIn(ox, oz, size)`** — where the woods are and what grows in them, pure like `listFeatures`.
 - **`createMountainsInOpenWorld(scene, counts, types, options)`** — mountain/volcano/hill landmark meshes, see above.
 - **`terrainHeight(x, z)`** / **`backgroundTerrainHeight(x, z, hillSize)`** — raw procedural height sampling.
@@ -126,6 +128,39 @@ setTerrainNormalMaps({ strength: 1.5, light: 1.2 })
 
 **What it costs.** The shader reads only what a pixel needs: a layer whose weight is zero is skipped, and so is a projection under 2% (open ground reads one, not three); each stochastic cell blends its neighbours only in a band round its border (one read in its middle, not four). On WebGL2 every read takes gradients worked out once per pixel (`textureGrad`), which keeps that branching exact and stops the jump in offset at a cell border from picking a wrong mip level there. Measured in the demo lab on an Intel UHD at 1920x1080, the terrain's own GPU time per frame went from 26.7 to 3.3 ms on grass at eye height, 21.2 to 5.3 ms on a rock slope and 32.8 to 1.1 ms from above - with the bumps on. The shader takes about half a second to a second longer to compile the first time (Direct3D, measured ~0.9 s against ~0.35 s), so hosts should keep compiled effects (`Effect.PersistentMode = true`) or every reload of the terrain recompiles it. WebGL1 still works (plain sampling, the same result).
 
+## Real surfaces
+
+Everything the features, realms and forest build - boulders, crags, caves, wells, ruins, planks, trunks, logs, vines - is coloured by its vertices with a procedural grain on top. Hand `propTextures` a **surface** for a key instead, and every material of that key wears a real photo and its normal map:
+
+```js
+createOpenWorld(scene, trees, fake, specials, {
+  propTextures: {
+    rock:  { color: 'rock2.jpg', normal: 'rock2normal.jpg', scale: 0.42, tint: 0.55, relief: 2.2 },
+    cliff: { color: 'rock.jpg', normal: 'rocknormal.jpg', scale: 0.2 },        // crags and caves (else rock)
+    stone: { color: 'blocks.jpg', normal: 'blocksnormal.jpg', scale: 0.5 },   // wells, ruins, worked stone
+    wood:  { color: 'planks.jpg', normal: 'planksnormal.jpg' },
+    bark:  { color: 'bark.jpg', normal: 'barknormal.jpg' },                    // trunks, limbs, logs, stumps
+    vine:  { color: 'vine.jpg', normal: 'fissures.jpg', flipY: true, tint: 0.85 }, // the Tangle's vines and lianas, the thornvines
+  },
+})
+```
+
+| Field | Default | |
+|---|---|---|
+| `color` | - | the photo |
+| `normal` | - | its normal map (OpenGL-style; `flipY: true` for DirectX-style) |
+| `scale` | `0.4` | repeats a metre, whatever size an instance was grown to |
+| `tint` | `0.5` | `0` the photo's own colour .. `1` the thing's own colour with the photo's pattern (a desert's sandstone stays orange) - always at the vertex colour's brightness |
+| `relief` | `1` | how deep the normal map reads |
+| `far` | `70` | the relief fades out by this many metres |
+| `tubeScale` | `1` | a whole number of times finer on tubes |
+
+- **Laid on in 3D** - triplanar, in each thing's own space, so an instance carries its picture however it is turned; mirrored on faces that look away; shifted per instance so no two rocks show the same patch.
+- **Tubes** (trunks, limbs, vines, beams, ropes) carry their own mapping from the geometry - round the tube a whole number of times, and along it - so bark runs up every branch and along every vine, read once instead of three times, its relief in the frame that mapping runs in.
+- **Relief** catches the sun and darkens its own hollows. It follows `setTerrainNormalMaps`: off there, off here, and not one normal map is read.
+- Nothing changes until a photo has loaded and its average colour is measured; a missing file keeps the grain. Materials without a surface compile exactly the shader they had.
+- Cost, measured in the game on an Intel UHD: 0.1-0.3 ms a frame in the heaviest close views.
+
 ## Realms
 
 The further you travel from the spawn (`SPAWN_X`, `SPAWN_Z` = 0, 500), the stranger the world becomes - in rings 600 m apart, each coming in over its first ~180 m, the rings bent in and out by up to ~150 m so from above they read as country, not circles:
@@ -134,7 +169,7 @@ The further you travel from the spawn (`SPAWN_X`, `SPAWN_Z` = 0, 500), the stran
 |---|---|---|
 | 0 | **The Heartlands** | nothing - the land as it always was |
 | 600 | **The Vinewood Tangle** | lusher, darker green with ivy creeping over the ground; dense broadleaf jungle, no autumn; lianas hanging from the trees and winding up their trunks; vines crawling along the ground, leafy vine arches; overgrown ruins; fireflies and falling leaves |
-| 1200 | **Bloomvale** | beds of flowers in bands curving across the land like bulb fields - rainbow roses and daisies in turn (magenta, violet, coral; white, cream, blush from afar), wild flowers between; up close the flowers themselves, made of the host's photos ([Flowers from photos](#flowers-from-photos)); trees in pink, white and violet blossom; flowers taller than a house; avenues of rose arches; drifting petals |
+| 1200 | **Bloomvale** | beds of flowers in bands curving across the land like bulb fields - rainbow roses and daisies in turn (magenta, violet, coral; white, cream, blush from afar); up close the flowers themselves, made of the host's photos ([Flowers from photos](#flowers-from-photos)); trees in pink, white and violet blossom; flowers taller than a house; avenues of rose arches; drifting petals |
 | 1800 | **The Cragstone Heights** | the ground is stone and moss (`rockdirt.jpg` = the game's `rock1.jpg`, the most of it, and `grass2.jpg`); sparse pines and spruce; boulders, outcrops, standing stones, rock arches, cairns, stone circles; grit on the wind |
 | 2400 | **The Hollow Graves** | dead grey grass and bare earth; most broadleaf trees bare, the rest dying, dead snags; fenced cemeteries with lanterns and the odd mausoleum, crypts, little knots of graves, lone headstones; wisps and mist |
 | 3000 | **The Starfallen Beyond** | violet, teal and rose ground veined with pulsing light; alien-coloured trees glowing faintly; giant mushrooms, crystal spires, tentacle plants, glowing pods, black monoliths with burning runes; rocks and islands floating in the sky; skystairs - floating stepping stones spiralling up to an island; a ringed planet and two moons rising in the sky (seen first from the Graves); rising spores. Stranger still the further out (`realmStrangeness`). |
@@ -207,8 +242,8 @@ The wilds between the roads are cut into regions about 760 units across, each dr
 | Biome | The ground | What grows there |
 |---|---|---|
 | **Emberfrost Rift** | black basalt plates split by fissures of slow, crusted lava; live magma veins pulse in the cracks | trees of ice, obsidian shards; embers rising and snow falling through them |
-| **Thornvine Barrens** | wind-rippled dunes | giant ribbed saguaros with flowering crowns; vines thicker than a house arching out of the sand and back in; blowing sand |
-| **Cloudstep Meadow** | bright meadow full of blossoms | clouds hovering a jump off the grass (you can stand on them), giant puffball dandelions, drifting seed-fluff |
+| **Thornvine Barrens** | wind-rippled dunes | giant ribbed saguaros; vines thicker than a house arching out of the sand and back in; blowing sand |
+| **Cloudstep Meadow** | bright meadow | clouds hovering a jump off the grass (you can stand on them), drifting seed-fluff |
 | **Crystal Hollows** | pale cracked stone with crystal shards that glint | glowing crystal clusters in violet, teal and rose; glints in the air |
 | **Skyneedle Grove** | dark moss | skyneedles - trees thinner than your arm that rise out of sight into the sky - and giant glowing mushrooms; fireflies |
 | *The Wilds* | the land as it always was | — |
@@ -231,7 +266,7 @@ One-off things you come across in the wilds, deterministic by position like ever
 - **Grotto** — a crack in the ground among boulders, a ramp down into it, and under the field a glowing cave: crystals, glowworms, a still lit pool.
 - **Falls** — a crag of layered rock, stepping in tier by tier over mossy ledges to a broken skyline, with a waterfall pouring from a notch in its top into a plunge pool, spray and a rainbow standing in it, and fallen blocks round its foot. Behind the falling water a ledge leads into the rock, to a hidden crystal shrine. The pool spills into a creek that finds its own way downhill until it reaches a lake, the river or a hollow.
 - **Rising falls** — a still pond whose water pours *up* out of it in a twisting column, breaking into rain far overhead, with stones floating loose around it.
-- **Cloudstep** — clouds low enough to jump onto, climbing as stepping stones to a sky island with a glowing bloom on top.
+- **Cloudstep** — clouds low enough to jump onto, climbing as stepping stones to a sky island.
 - **Needle** — a lone skyneedle, hundreds of units tall.
 
 ```js
@@ -265,6 +300,16 @@ await createOpenWorld(scene, trees, fakeTree, {
 ```
 
 Inside `r` the ground is exactly what it always was; the new terrain eases in over 160 units beyond it. The default list is the fixed sites of the vessel open world (its castles, witch towers and graveyards) — `DEFAULT_KEEP_CLEAR`; pass `[]` for none.
+
+## Bridges
+
+Nobody has to wade. Built with the special places as they stream in (bridges.js), deterministic like everything else:
+
+- **Road bridges** - wherever a road runs through water: a stone bridge for a long crossing (dressed slabs between parapet walls, on piers with cutwaters, lanterns on tall posts at its ends), a timber one for a short.
+- **Boardwalks** - across every lake of any size (from ~1300 m²), shore to shore along its length; the big ones get a second across their width.
+- **River footbridges** - every 450 m of the river's length, bank to bank (the roads cross it at fords).
+
+Each rises from its shores in a gentle arch just high enough to clear the water (more over the river, which runs higher in its bed), its deck a chain of walkable ramp colliders that starts under the ground at both ends (no step to climb, wherever the drawn ground is), its rails and parapets solid and frictionless, all in the camera-pass group. They use the `wood` and `stone` materials, so a host's [real surfaces](#real-surfaces) are on them too. Never inside a kept-clear spot, a special place's footprint, or the lava fields. `onFeatureBuilt` reports each (`kind: 'bridge'`, its ends, length, deck height).
 
 ## Lakes
 

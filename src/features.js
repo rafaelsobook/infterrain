@@ -9,8 +9,9 @@ import { propMaterial } from './materials'
 import { lavaMaterial, buildLavaPatch } from './lava'
 import {
   iceTreeGeo, obsidianGeo, cactusGeo, vineGeo, crystalClusterGeo, CRYSTAL_PALETTES,
-  boulderGeo, mushroomGeo, needleGeo, cloudGeo, puffballGeo,
+  boulderGeo, mushroomGeo, needleGeo, cloudGeo,
 } from './flora'
+import { bridgesInChunk, buildBridge } from './bridges'
 import { buildSiteFeature } from './builders'
 import { createAmbience } from './ambience'
 
@@ -57,8 +58,7 @@ const SCATTER = [
     build: (s, v) => needleGeo(s, 150 + v * 32), collide: (c, x, y, z, k) => c.box(x, y + 10, z, 1.0 * k, 20, 1.0 * k, 0, 0, true) },
   { kind: 'glowcap', biome: 'skyneedle', cell: 12, chance: 0.15, variants: 4, mat: 'mushroom', scale: [0.8, 1.6], far: 80,
     build: (s, v) => mushroomGeo(s, 0.8 + (v % 2) * 0.9) },
-  { kind: 'puffball', biome: 'cloudmeadow', cell: 15, chance: 0.1, variants: 4, mat: 'cloud', scale: [0.8, 1.4], far: 110,
-    build: s => puffballGeo(s) },
+  // (the meadow's puffballs - giant dandelion clocks, modelled - were taken out in 2026-12: flowers only from photos)
   { kind: 'cloudlet', biome: 'cloudmeadow', cell: 27, chance: 0.17, variants: 4, mat: 'cloud', scale: [0.9, 1.25], hover: 0.95, far: 190,
     build: (s, v) => cloudGeo(s, 3.4 + v * 0.9, 3.0 + v * 0.7, 1.3), size: v => [3.4 + v * 0.9, 3.0 + v * 0.7],
     collide: (c, x, y, z, k, m, v, yaw) => {
@@ -92,28 +92,29 @@ function vineColliders(c, x, y, z, k, m, v, yaw) {
 
 export const MATERIALS = {
   ice:       { texture: 'ice', texScale: 0.35, texMix: 0.45, rim: [0.32, 0.6, 0.85], rimPower: 2.2, glow: [0.25, 0.62, 1.0], pulse: 0.3, lift: 0.22 },
-  obsidian:  { texture: 'rock', texScale: 0.4, texMix: 0.25, rim: [0.6, 0.24, 0.08], rimPower: 2.5, lift: 0.02 },
+  // (glass, bone, iron and the needles keep their own look - no host surface on them)
+  obsidian:  { texture: 'rock', texScale: 0.4, texMix: 0.25, rim: [0.6, 0.24, 0.08], rimPower: 2.5, lift: 0.02, surface: false },
   cactus:    { texture: 'cactus', texScale: 0.42, texMix: 0.8, rim: [0.05, 0.08, 0.04], rimPower: 3, glow: [1.0, 0.9, 0.7], lift: 0.06 },
-  vine:      { texture: 'bark', texScale: 0.2, texMix: 0.75, lift: 0.05 },
-  sandstone: { texture: 'rock', texScale: 0.22, texMix: 0.8, lift: 0.06 },
-  palestone: { texture: 'rock', texScale: 0.22, texMix: 0.75, lift: 0.07, rim: [0.1, 0.1, 0.14] },
+  vine:      { texture: 'bark', texScale: 0.2, texMix: 0.75, lift: 0.05, surface: 'vine' },
+  sandstone: { texture: 'rock', texScale: 0.22, texMix: 0.8, lift: 0.06, photoTint: 0.85 },
+  palestone: { texture: 'rock', texScale: 0.22, texMix: 0.75, lift: 0.07, rim: [0.1, 0.1, 0.14], photoTint: 0.7 },
   crystal0:  { texture: 'ice', texScale: 0.3, texMix: 0.3, rim: CRYSTAL_PALETTES[0].rim, rimPower: 2, glow: CRYSTAL_PALETTES[0].glow, pulse: 0.35, lift: 0.14 },
   crystal1:  { texture: 'ice', texScale: 0.3, texMix: 0.3, rim: CRYSTAL_PALETTES[1].rim, rimPower: 2, glow: CRYSTAL_PALETTES[1].glow, pulse: 0.35, lift: 0.14 },
   crystal2:  { texture: 'ice', texScale: 0.3, texMix: 0.3, rim: CRYSTAL_PALETTES[2].rim, rimPower: 2, glow: CRYSTAL_PALETTES[2].glow, pulse: 0.35, lift: 0.14 },
-  needle:    { texture: 'bark', texScale: 0.6, texMix: 0.5, glow: [0.5, 1.0, 0.85], pulse: 0.4, sway: 1.8, swayHeight: 200, fogScale: 0.8, lift: 0.07 },
+  needle:    { texture: 'bark', texScale: 0.6, texMix: 0.5, glow: [0.5, 1.0, 0.85], pulse: 0.4, sway: 1.8, swayHeight: 200, fogScale: 0.8, lift: 0.07, surface: false },
   mushroom:  { texture: 'plain', texMix: 0, glow: [0.35, 1.0, 0.75], pulse: 0.35, lift: 0.1 },
   cloud:     { texture: 'cloud', texScale: 0.18, texMix: 0.55, rim: [0.2, 0.22, 0.26], rimPower: 1.6, glow: [0.46, 0.48, 0.52], lift: 0.26 },
   // the special places (builders.js)
   stone:     { texture: 'stone', texScale: 0.45, texMix: 0.85, lift: 0.05 },
   wood:      { texture: 'wood', texScale: 0.5, texMix: 0.85, lift: 0.05 },
-  cliff:     { texture: 'rock', texScale: 0.5, texMix: 0.6, lift: 0.09 },
-  cave:      { texture: 'rock', texScale: 0.18, texMix: 0.8, lift: 0 },
+  // the crags and caves: the host's 'cliff' surface if it has one (the rock its terrain's cliffs are of), else its 'rock'
+  cliff:     { texture: 'rock', texScale: 0.5, texMix: 0.6, lift: 0.09, surface: ['cliff', 'rock'] },
+  cave:      { texture: 'rock', texScale: 0.18, texMix: 0.8, lift: 0, surface: ['cliff', 'rock'] },
   glow:      { texture: 'plain', texMix: 0, glow: [0.45, 0.95, 1.0], pulse: 0.3, lift: 0.1 },
-  skybloom:  { texture: 'plain', texMix: 0, glow: [1.0, 0.78, 0.95], pulse: 0.5, lift: 0.2 },
   // the grotto's (grotto.js): cages and chains, bones and fangs, the eyes
   // burning in the dark, and spilled bronze
-  iron:      { texture: 'stone', texScale: 0.9, texMix: 0.45, rim: [0.1, 0.08, 0.07], rimPower: 2.5, lift: 0.03 },
-  bone:      { texture: 'rock', texScale: 0.7, texMix: 0.35, lift: 0.08 },
+  iron:      { texture: 'stone', texScale: 0.9, texMix: 0.45, rim: [0.1, 0.08, 0.07], rimPower: 2.5, lift: 0.03, surface: false },
+  bone:      { texture: 'rock', texScale: 0.7, texMix: 0.35, lift: 0.08, surface: false },
   ember:     { texture: 'plain', texMix: 0, glow: [1.0, 0.16, 0.05], pulse: 0.6, lift: 0 },
   gold:      { texture: 'plain', texMix: 0, glow: [1.0, 0.66, 0.3], pulse: 0.25, lift: 0.15 },
 }
@@ -128,8 +129,10 @@ export const MATERIALS = {
  *   physics       false to never build colliders, even with a physics engine
  *   cameraPassMask collision-filter bit for colliders the host camera should
  *                 see through (clouds, stair rails) - see colliders.js
- *   propTextures  { stone, rock, wood, bark, ice, cactus, cloud } image paths
- *                 to use instead of the built-in procedural grain
+ *   propTextures  { stone, rock, cliff, wood, bark, vine, ice, cactus, cloud }:
+ *                 an image path (a grain instead of the built-in procedural
+ *                 one), or a surface - { color, normal, ... } - a real photo
+ *                 and its normal map (surface.js)
  *   scatterDensity { crystal: 0.5, cactus: 0, ... } - a multiplier on how
  *                 many of each growth kind (SCATTER's kinds) there are; 0 leaves
  *                 that kind out altogether
@@ -210,6 +213,18 @@ export function createWorldFeatures(scene, terrainMat, options = {}) {
       } catch (err) {
         console.error(`${LOG_PREFIX} building ${site.kind} at ${site.x.toFixed(0)}, ${site.z.toFixed(0)} failed:`, err)
       }
+    }
+    // the bridges whose middles are in this chunk - over the roads' water, and across the lakes
+    // (bridges.js)
+    try {
+      const t0 = performance.now()
+      for (const bridge of bridgesInChunk(ox, oz)) {
+        const info = buildBridge({ ...shared, colliders: out.colliders, meshes: out.meshes }, bridge)
+        if (info && onFeatureBuilt) onFeatureBuilt(info)
+      }
+      note('bridges', performance.now() - t0)
+    } catch (err) {
+      console.error(`${LOG_PREFIX} bridges at ${ox}, ${oz} failed:`, err)
     }
     return out
   }

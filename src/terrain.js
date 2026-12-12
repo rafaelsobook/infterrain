@@ -9,6 +9,7 @@ import { setTerrainStep } from './river'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
 import { forestCover } from './forestmap'
 import { REALM_GLSL } from './realms'
+import { setSurfaceRelief } from './surface'
 
 const LOG_PREFIX = '[infterrain]'
 
@@ -310,7 +311,9 @@ ${REALM_GLSL}
       // - but within ~45 m, where the flowers themselves stand (realmprops.js,
       // the host's photos), the ground under them is their leaves and soil,
       // the colour only a hint: painted petals under real ones read as
-      // dyed earth. Between the beds wild flowers of every colour
+      // dyed earth. (No painted blossoms on the ground any more - round
+      // dots of petal colour in the beds and wild between them, taken out
+      // 2026-12: the host wants flowers only from its own photos)
       vec3 fresh = cGrass * vec3(0.92, 1.16, 0.74) + vec3(0.012, 0.03, 0.0);
       float bed = bedMask(vPos.xz);
       float ph = bedPhase(vPos.xz);
@@ -319,15 +322,7 @@ ${REALM_GLSL}
       vec3 gg = mix(fresh, mix(fresh * 0.74, bc, bedPaint), bed);
       if (fine) {
         float rows = abs(fract(ph * 5.0) - 0.5) * 2.0;
-        vec2 bp = vPos.xz * 2.6;
-        vec2 bcl = floor(bp);
-        vec2 bo = fract(bp) - 0.5 - (vec2(hash21(bcl + 1.7), hash21(bcl + 5.3)) - 0.5) * 0.5;
-        float blossom = 1.0 - smoothstep(0.11, 0.22, length(bo));
-        float inBed = bed * step(0.3, hash21(bcl)) * smoothstep(0.15, 0.45, rows);
-        float wild = (1.0 - bed) * step(0.86, hash21(bcl));
-        vec3 petal = mix(bedColor(floor(hash21(bcl + 3.1) * 6.0)), bc, bed);
         gg = mix(gg, fresh * 0.62, bed * (1.0 - smoothstep(0.1, 0.4, rows)) * near);
-        gg = mix(gg, petal * 1.1, blossom * max(inBed, wild) * near * mix(0.2, 1.0, smoothstep(20.0, 50.0, camD)));
       }
       cGrass = mix(cGrass, gg, rG);
     }
@@ -412,17 +407,9 @@ ${REALM_GLSL}
         b += sand * wT;
       }
       if (wM > 0.003) {
-        // meadow - small round blossoms scattered through bright grass
+        // meadow - bright grass (the round painted blossoms that dotted it
+        // were taken out in 2026-12 - flowers only from the host's photos)
         vec3 meadow = vec3(0.36, 0.66, 0.36) * (0.62 + luma(cGrass) * 1.1);
-        if (fine) {
-          vec2 bp = vPos.xz * 1.6;
-          vec2 bc = floor(bp);
-          vec2 bo = fract(bp) - 0.5 - (vec2(hash21(bc + 1.7), hash21(bc + 5.3)) - 0.5) * 0.5;
-          float bloom = step(0.9, hash21(bc)) * (1.0 - smoothstep(0.1, 0.2, length(bo)));
-          float pick = hash21(bc + 3.1);
-          vec3 petal = pick < 0.33 ? vec3(1.0, 0.55, 0.78) : (pick < 0.66 ? vec3(1.0, 0.98, 0.9) : vec3(1.0, 0.82, 0.3));
-          meadow = mix(meadow, petal * 1.25, bloom * near);
-        }
         b += meadow * wM;
       }
       if (wC > 0.003) {
@@ -711,6 +698,8 @@ export function setTerrainNormalMaps(opts) {
   if (typeof opts === 'boolean') normalState = { ...normalState, enabled: opts }
   else if (opts && typeof opts === 'object') normalState = { ...normalState, enabled: opts.enabled ?? true, ...opts }
   for (const mat of terrainMats) applyNormalState(mat)
+  // the props' and the forest's relief (surface.js) go with the ground's
+  setSurfaceRelief(normalState)
 }
 export function getTerrainNormalMaps() { return { ...normalState } }
 

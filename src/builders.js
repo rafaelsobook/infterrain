@@ -937,19 +937,8 @@ function buildCloudstep(ctx, s) {
   const IRc = RS - 1.62
   for (let k = 0; k < 8; k++) boxF(ctx, f, 0, islandTop - 0.4, 0, 2 * IRc, 0.8, 2 * IRc * Math.tan(Math.PI / 16), (k * Math.PI) / 8, 0, true, CLOUD_FRICTION)
   place(ctx, clouds, f, `cloudstep_${s.key}`, 'cloud')
-
-  // a skybloom at the top: a stalk and a bud of light
-  const bloom = new Geo()
-  const stalk = []
-  for (let k = 0; k <= 8; k++) stalk.push({ x: Math.sin(k * 0.5) * 0.15, y: islandTop + k * 0.22, z: 0, r: 0.07 })
-  bloom.tube(stalk, 6, [0.4, 0.75, 0.45, 0.3])
-  const top = stalk[stalk.length - 1]
-  for (let k = 0; k < 6; k++) {
-    const a = (k / 6) * TAU
-    bloom.blob(top.x + Math.cos(a) * 0.35, top.y + 0.1, top.z + Math.sin(a) * 0.35, 0.32, 0.1, 0.18, 1, [1.0, 0.8, 0.95, 1.0])
-  }
-  bloom.blob(top.x, top.y + 0.18, top.z, 0.18, 0.18, 0.18, 1, [1.0, 1.0, 0.85, 1.0])
-  place(ctx, bloom, f, `skybloom_${s.key}`, 'skybloom')
+  // (no flower on the summit: a modelled "skybloom" stood there until 2026-12 - the host wants flowers only from
+  // its own photos, bloomsheet.js - and the island is the prize itself)
 
   return { kind: 'cloudstep', key: s.key, x: s.x, y: s.H, z: s.z, spots: [{ name: 'summit', ...xyz(f.w(0, islandTop, 0)) }] }
 }

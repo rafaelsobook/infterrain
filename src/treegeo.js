@@ -470,6 +470,28 @@ export function spruceGeo(seed, lod = 0) {
       const a2 = lift(apex), r2 = ring.map(lift)
       for (let j = 0; j < n; j++) g.tri(a2, r2[j], r2[(j + 1) % n])
     }
+    // the drooping ends of the boughs: a fringe hanging off the rim, out and
+    // down - a leaf shell too (cut from the crown's picture, gone without
+    // one), thinning out toward its foot, so a tier's edge is ragged needles
+    // and its flat underside hides behind it
+    if (lod < 2) {
+      const hang = (y1 - tier.y0) * 0.3 + 0.3
+      const top = [], foot = []
+      for (let j = 0; j < n; j++) {
+        const i = ring[j]
+        const a = (j / n) * TAU + tier.rot
+        const nx = Math.cos(a) * 0.96, ny = -0.28, nz = Math.sin(a) * 0.96
+        const px = g.pos[i * 3], py = g.pos[i * 3 + 1], pz = g.pos[i * 3 + 2]
+        const c = [g.col[i * 4], g.col[i * 4 + 1], g.col[i * 4 + 2]]
+        top.push(g.vert(px + nx * 0.14, py + 0.08, pz + nz * 0.14, nx, ny, nz, [c[0], c[1], c[2], 1.3]))
+        foot.push(g.vert(cx + (px - cx) * 0.9, py - hang, cz + (pz - cz) * 0.9, nx, ny, nz, [c[0] * 0.8, c[1] * 0.8, c[2] * 0.8, 2]))
+      }
+      for (let j = 0; j < n; j++) {
+        const j2 = (j + 1) % n
+        g.tri(top[j], foot[j], foot[j2])
+        g.tri(top[j], foot[j2], top[j2])
+      }
+    }
   }
   return { geo: g, height, trunkR, crownR: baseR }
 }

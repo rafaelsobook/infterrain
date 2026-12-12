@@ -5,6 +5,18 @@ import { Mesh, VertexData, Matrix, Vector3 } from '@babylonjs/core'
 // RGBA colour - rgb is the tint, alpha is how strongly that vertex glows (the
 // prop shader multiplies its glow colour by it) - so a whole prop, trunk,
 // leaves and lit-up bits together, is one mesh and one draw call.
+//
+// Tubes (trunks, limbs, vines, beams, ropes) also carry where on the tube
+// each vertex is - TUBE MAPPING, so a host's photo of bark (surface.js) runs
+// along every vine and up every branch instead of being thrown at it from
+// three sides: per vertex (around, along, density) - around in repeats (a
+// whole number of them right round, so no seam), along in metres, density
+// the repeats a metre that keeps the picture square on that tube. Anything
+// else is (0, 0, 0). Only meshes whose material wears a surface get it.
+
+// repeats of the picture right round a tube, per metre of its girth (at
+// least one) - a trunk 2.5 m round has it 4 times, a thin vine once
+const TUBE_DENSITY = 1.6
 
 export class Geo {
   constructor() {
@@ -12,14 +24,17 @@ export class Geo {
     this.nrm = []
     this.col = []
     this.idx = []
+    this.tub = []
   }
 
   get vertexCount() { return this.pos.length / 3 }
 
-  vert(x, y, z, nx, ny, nz, c) {
+  vert(x, y, z, nx, ny, nz, c, tube = null) {
     this.pos.push(x, y, z)
     this.nrm.push(nx, ny, nz)
     this.col.push(c[0], c[1], c[2], c[3] ?? 0)
+    if (tube) this.tub.push(tube[0], tube[1], tube[2])
+    else this.tub.push(0, 0, 0)
     return this.pos.length / 3 - 1
   }
 
@@ -65,6 +80,17 @@ export class Geo {
       const v = new Vector3(b.x - a.x, b.y - a.y, b.z - a.z)
       return v.normalize()
     })
+    // the tube mapping: metres along it, and the picture a whole number of
+    // times round its mean girth - square on it (TUBE_DENSITY)
+    const along = [0]
+    let rSum = path[0].r
+    for (let i = 1; i < n; i++) {
+      along.push(along[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y, path[i].z - path[i - 1].z))
+      rSum += path[i].r
+    }
+    const girth = Math.max(1e-3, 2 * Math.PI * rSum / n)
+    const round = Math.max(1, Math.round(girth * TUBE_DENSITY))
+    const density = round / girth
     // a starting normal not parallel to the first tangent, then parallel transport
     let N = Math.abs(T[0].y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
     N = Vector3.Cross(T[0], Vector3.Cross(N, T[0])).normalize()
@@ -88,7 +114,7 @@ export class Geo {
         const ca = Math.cos(a), sa = Math.sin(a)
         const r = p.r * (wobble ? wobble(t, s / sides) : 1)
         const nx = N.x * ca + B.x * sa, ny = N.y * ca + B.y * sa, nz = N.z * ca + B.z * sa
-        ring.push(this.vert(p.x + nx * r, p.y + ny * r, p.z + nz * r, nx, ny, nz, colorAt(t, s / sides)))
+        ring.push(this.vert(p.x + nx * r, p.y + ny * r, p.z + nz * r, nx, ny, nz, colorAt(t, s / sides), [(s / sides) * round, along[i], density]))
       }
       rings.push(ring)
     }
@@ -100,7 +126,8 @@ export class Geo {
     const cap = (i, dir) => {
       const p = path[i], t = T[i]
       const c = colorAt(i / (n - 1), 0)
-      const center = this.vert(p.x, p.y, p.z, t.x * dir, t.y * dir, t.z * dir, c)
+      // (the cap's middle: the ring's mapping drawn in to a point - an end grain)
+      const center = this.vert(p.x, p.y, p.z, t.x * dir, t.y * dir, t.z * dir, c, [round * 0.5, along[i], density])
       const ring = rings[i]
       for (let s = 0; s < sides; s++) {
         if (dir > 0) this.idx.push(center, ring[s], ring[s + 1])
@@ -252,6 +279,7 @@ export class Geo {
       this.nrm.push(nx, ny, nz)
     }
     for (const c of other.col) this.col.push(c)
+    for (let i = 0; i < other.pos.length; i++) this.tub.push(other.tub?.[i] ?? 0)
     for (const i of other.idx) this.idx.push(base + i)
   }
 
@@ -263,6 +291,11 @@ export class Geo {
     vd.indices = this.idx
     const mesh = new Mesh(name, scene)
     vd.applyToMesh(mesh)
+    // the tube mapping - only for a material that wears a surface (surface.js)
+    // and only if there are tubes in it
+    if (material?.options?.defines?.includes?.('#define SURFACE') && this.tub.some(v => v !== 0)) {
+      mesh.setVerticesData('aTube', this.tub, false, 3)
+    }
     if (material) mesh.material = material
     mesh.isPickable = false
     return mesh

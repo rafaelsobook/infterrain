@@ -48,6 +48,12 @@ const log = (...args) => { if (DEBUG) console.log(...args) }
 // its opts).
 // options.bushTexturePath: the same for the bushes (setBushTexture;
 // createOpenWorldGrass takes it too).
+// options.propTextures: the host's own pictures for what features, realms and
+// the forest build, by key - rock, cliff (crags and caves - else rock), stone,
+// wood, bark (the trees' wood, logs, stumps), vine (the Tangle's vines and
+// lianas, the thornvines), ice, cactus, cloud. A path is a grain picture (mid-grey on average). A SURFACE - { color,
+// normal, scale, tint, relief, far, flipY } - is a real photo and its normal
+// map, laid on in 3D with the sun catching its relief up close (surface.js).
 export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fakeTreePath = DEFAULT_FAKE_TREE_PATH, specialGlb = [], options = {}) {
   // the old signature: (scene, treePaths, fakeTreePath, options)
   if (specialGlb && !Array.isArray(specialGlb)) { options = specialGlb; specialGlb = [] }
@@ -110,6 +116,7 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
       physics: options.physics ?? true,
       cameraPassMask: options.cameraPassMask ?? (1 << 30),
       specialGlb: specialGlb ?? [],
+      propTextures: options.propTextures ?? {},
       ...(options.forest ?? {}),
     })
     log('[infterrain] createForest: done')
@@ -222,11 +229,14 @@ export { runPreloads }          from './preload'
 export { createInfiniteTerrain, sampleTerrainSurfaceHeight, setTerrainNormalMaps, getTerrainNormalMaps } from './terrain'
 export { createWater }           from './water'
 export { createRiver }           from './rivermesh'
-export { createForest, setBushTexture, setTreeTexture, DEFAULT_TREE_PATHS, DEFAULT_FAKE_TREE_PATH } from './forest'
+export { createForest, setBushTexture, setTreeTexture, setConiferTexture, DEFAULT_TREE_PATHS, DEFAULT_FAKE_TREE_PATH } from './forest'
 export { setFoliagePhoto, DEFAULT_PHOTO_CROP } from './foliage'
 // where the woods are and what grows in them - pure, like listSites
 export { forestDensity, forestCover, speciesAt, ancientTreesIn } from './forestmap'
 export { createOpenWorldGrass } from './grass'
+// the forests' thick grass and tall stands (createOpenWorldGrass's options.forestGrass),
+// and how thick/far it grows - live, for a host's graphics settings
+export { createForestGrass, setForestGrass, getForestGrass } from './forestgrass'
 export { createMountainsInOpenWorld } from './mountains'
 export { createWorldFeatures } from './features'
 export { createCrystalNode } from './crystalnode'

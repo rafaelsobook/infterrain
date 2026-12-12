@@ -117,15 +117,9 @@ export function cactusGeo(seed) {
     column(pts, R * (0.62 + r() * 0.12))
     tips.push(pts[pts.length - 1])
   }
-  // flowers on the crowns - a faint glow so they show after dark
-  const petals = [[1, 0.97, 0.88, 0.35], [0.98, 0.6, 0.75, 0.4], [1, 0.85, 0.35, 0.35]][Math.floor(r() * 3)]
-  for (const tip of tips) {
-    const k = 2 + Math.floor(r() * 3)
-    for (let i = 0; i < k; i++) {
-      const a = r() * TAU
-      g.blob(tip[0] + Math.cos(a) * 0.3, tip[1] + 0.05, tip[2] + Math.sin(a) * 0.3, 0.22, 0.12, 0.22, 1, petals)
-    }
-  }
+  // (their crowns are bare: modelled flowers stood on them until 2026-12 - flowers come only from the host's
+  // photos, bloomsheet.js)
+  void tips
   return { geo: g, height: H, radius: R }
 }
 
@@ -335,32 +329,4 @@ export function cloudGeo(seed, w, d, h) {
     g.blob(Math.cos(a) * rr * w * 0.42, -s * 0.45, Math.sin(a) * rr * d * 0.42, s, s * 0.7, s, 1, color)
   }
   return { geo: g, height: h, radius: Math.max(w, d) / 2 }
-}
-
-// ── Cloudstep Meadow: puffballs ─────────────────────────────────────────────
-// giant dandelion clocks - a slender stem and a head like a small cloud,
-// faintly lit from inside
-export function puffballGeo(seed) {
-  const r = rng(seed)
-  const g = new Geo()
-  const n = 1 + Math.floor(r() * 2)
-  let tall = 0
-  for (let i = 0; i < n; i++) {
-    const a = r() * TAU, off = i ? 0.8 + r() * 1.2 : 0
-    const h = (2.2 + r() * 2.6) * (i ? 0.7 : 1)
-    const bx = Math.cos(a) * off, bz = Math.sin(a) * off
-    const bend = (r() - 0.5) * 0.8
-    const stem = []
-    for (let k = 0; k <= 4; k++) {
-      const t = k / 4
-      stem.push({ x: bx + bend * t * t, y: t * h - 0.2, z: bz, r: 0.07 * (1 - t * 0.4) })
-    }
-    g.tube(stem, 4, [0.42, 0.6, 0.34, 0], { capEnd: false })
-    const top = stem[stem.length - 1]
-    const R = 0.55 + r() * 0.35
-    g.blob(top.x, top.y + R * 0.6, top.z, R, R, R, 1, [0.95, 0.96, 0.98, 0.35],
-      (x, y, z) => 0.92 + 0.1 * Math.sin(x * 11 + y * 7) * Math.cos(z * 9))
-    tall = Math.max(tall, h + R * 1.6)
-  }
-  return { geo: g, height: tall, radius: 0.3 }
 }

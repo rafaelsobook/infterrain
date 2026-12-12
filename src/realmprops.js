@@ -52,18 +52,19 @@ const FAR_R_EXTRA = 2
 // foliage: drawn with the forest's shader (wind, leaves flutter, sun through
 // them); the rest with the props' (materials.js)
 const MATS = {
-  vine:     { foliage: true, sway: 0.25, swayHeight: 5, flutter: 0.045, trans: 0.6, texMix: 0.3 },
+  vine:     { foliage: true, sway: 0.25, swayHeight: 5, flutter: 0.045, trans: 0.6, texMix: 0.3, surface: 'vine' },
   granite:  { texture: 'rock', texScale: 0.3, texMix: 0.75, lift: 0.05 },
-  sandrock: { texture: 'rock', texScale: 0.16, texMix: 0.8, lift: 0.06 },
+  sandrock: { texture: 'rock', texScale: 0.16, texMix: 0.8, lift: 0.06, photoTint: 0.85 },
   ruin:     { texture: 'stone', texScale: 0.5, texMix: 0.8, lift: 0.05 },
   wood:     { texture: 'wood', texScale: 0.6, texMix: 0.8, lift: 0.05 },
-  marble:   { texture: 'stone', texScale: 0.9, texMix: 0.55, lift: 0.06 },
-  iron:     { texture: 'stone', texScale: 0.9, texMix: 0.3, rim: [0.08, 0.08, 0.09], rimPower: 2.5, lift: 0.03 },
+  // the graves are weathered stone, not laid blocks: the host's rock in the marble's own pale grey
+  marble:   { texture: 'stone', texScale: 0.9, texMix: 0.55, lift: 0.06, surface: 'rock', photoTint: 1 },
+  iron:     { texture: 'stone', texScale: 0.9, texMix: 0.3, rim: [0.08, 0.08, 0.09], rimPower: 2.5, lift: 0.03, surface: false },
   lantern:  { texture: 'plain', texMix: 0, glowSelf: 1.5, pulse: 0.12, lift: 0.03, fogScale: 0.8 },
   alien:    { texture: 'plain', texMix: 0, glowSelf: 1.1, pulse: 0.3, rim: [0.35, 0.25, 0.6], rimPower: 2.2, lift: 0.08 },
   tendril:  { texture: 'plain', texMix: 0, glowSelf: 1.1, pulse: 0.3, rim: [0.3, 0.2, 0.5], rimPower: 2.2, lift: 0.06, sway: 0.35, swayHeight: 5 },
   crystal:  { texture: 'ice', texScale: 0.3, texMix: 0.3, glowSelf: 0.9, pulse: 0.35, rim: [0.5, 0.45, 0.95], rimPower: 2, lift: 0.14 },
-  monolith: { texture: 'rock', texScale: 0.4, texMix: 0.2, glowSelf: 1.6, pulse: 0.45, rim: [0.18, 0.1, 0.32], rimPower: 2.5, lift: 0.02 },
+  monolith: { texture: 'rock', texScale: 0.4, texMix: 0.2, glowSelf: 1.6, pulse: 0.45, rim: [0.18, 0.1, 0.32], rimPower: 2.5, lift: 0.02, photoTint: 1 },
   floating: { texture: 'rock', texScale: 0.2, texMix: 0.6, glowSelf: 1.0, pulse: 0.3, bob: 1.6, spin: 0.025, lift: 0.24, rim: [0.35, 0.28, 0.55], rimPower: 2.4, fogScale: 0.85 },
   stair:    { texture: 'rock', texScale: 0.25, texMix: 0.6, glowSelf: 1.0, pulse: 0.3, lift: 0.2, rim: [0.35, 0.28, 0.55], rimPower: 2.4 },
 }
@@ -124,8 +125,7 @@ const KINDS = {
     build: s => F.spireGeo(s) },
   tentacle: { realm: 'alien', cell: 16, chance: 0.18, variants: 4, mat: 'tendril', lods: [160], scale: [0.8, 1.3],
     build: s => F.tentacleGeo(s) },
-  pod: { realm: 'alien', cell: 11, chance: 0.2, variants: 4, mat: 'alien', lods: [120], scale: [0.8, 1.4], dense: true,
-    build: s => F.podGeo(s) },
+  // (pods - glowing bulbs on stalks, modelled flower buds - were taken out in 2026-12: flowers only from photos)
   monolith: { realm: 'alien', cell: 160, chance: 0.32, variants: 3, mat: 'monolith', lods: [800], scale: [0.9, 1.25], maxSlope: 0.3, body: true, far: true, road: 16,
     build: s => F.monolithGeo(s) },
   floatRock: { realm: 'alien', cell: 30, chance: 0.3, variants: 6, mat: 'floating', lods: [460], scale: [0.7, 1.4], hover: [4, 30],

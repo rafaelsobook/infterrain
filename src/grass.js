@@ -6,6 +6,7 @@ import { inSiteFootprint } from './sites'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
 import { setBushTexture, setTreeTexture } from './forest'
 import { REALM_GLSL, realmWeightsAt, inRealmFootprint } from './realms'
+import { createForestGrass } from './forestgrass'
 
 const CHUNK_SIZE = 256
 
@@ -263,6 +264,19 @@ export async function createOpenWorldGrass(scene, types, options = {}) {
   const tree = types.find(t => t?.treeTexturePath) ?? (options.treeTexturePath ? options : null)
   if (tree) setTreeTexture(scene, tree.treeTexturePath, tree.treeTextureScale != null ? { scale: tree.treeTextureScale } : {})
   types = types.filter(t => t?.texturePath)
+
+  // the forests' own thick grass, with its tall stands (forestgrass.js) - not
+  // awaited: its photos load while the rest grows, and it streams in itself
+  if (options.forestGrass) {
+    const fg = options.forestGrass === true ? {} : options.forestGrass
+    createForestGrass(scene, {
+      verts,
+      // by default the same photos as the grass types here (not the flowers or
+      // bushes - any type of size "medium" or "small" whose file says grass)
+      textures: fg.textures ?? types.filter(t => /grass/i.test(t.texturePath)).map(t => t.texturePath),
+      ...fg,
+    }).catch(err => console.warn('[infterrain] forest grass:', err))
+  }
 
   const masters    = types.map((t, i) => buildGrassMaster(scene, t, i))
   masters.forEach(({ master }) => master.material.setFloat('uWindFar', windFar))

@@ -8,7 +8,10 @@ import { RawTexture, Texture } from '@babylonjs/core'
 //
 // A host wanting real art can hand its own image paths to createOpenWorld's
 // `propTextures` option ({ stone, rock, wood, bark, ice, cactus, cloud });
-// a photo works as long as it is roughly mid-grey on average.
+// a photo works as long as it is roughly mid-grey on average. Better: a
+// SURFACE there instead of a path - { color, normal } - the photo's own
+// colour and its normal map's relief (surface.js); the grain below is then
+// only what shows until they have loaded.
 
 const SIZE = 256
 const MEAN = 0.62
@@ -114,8 +117,10 @@ export function propTexture(scene, name, overrides = {}) {
   if (perScene.has(name)) return perScene.get(name)
 
   let tex
-  if (overrides[name]) {
-    tex = new Texture(overrides[name], scene)
+  // a path is a grain picture - a surface ({ color, normal }) is not one
+  const own = typeof overrides[name] === 'string' ? overrides[name] : null
+  if (own) {
+    tex = new Texture(own, scene)
   } else {
     const fn = PATTERNS[name] ?? PATTERNS.plain
     const data = new Uint8Array(SIZE * SIZE * 4)
