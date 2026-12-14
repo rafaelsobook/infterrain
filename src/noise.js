@@ -45,6 +45,7 @@ export function ridged(x, z, seed, octaves) {
  * and second-nearest feature points, `edge` the distance to the border
  * between their two cells (exact for a straight bisector), and cx/cz the
  * integer id of the nearest cell - stable, so it can seed per-cell values.
+ * px/pz and p2x/p2z are the two feature points themselves.
  */
 export function cellular(x, z, size, seed) {
   const gx = Math.floor(x / size), gz = Math.floor(z / size)
@@ -65,5 +66,5 @@ export function cellular(x, z, size, seed) {
   }
   const sep = Math.hypot(p2x - p1x, p2z - p1z) || 1
   const edge = (f2 * f2 - f1 * f1) / (2 * sep)
-  return { f1, f2, edge, cx: c1x, cz: c1z, px: p1x, pz: p1z }
+  return { f1, f2, edge, cx: c1x, cz: c1z, px: p1x, pz: p1z, p2x, p2z }
 }

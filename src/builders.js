@@ -1034,18 +1034,19 @@ function buildRising(ctx, s) {
   for (let i = 0; i < 9; i++) {
     const a = (i / 9) * TAU + r() * 0.4, d = s.pool.r + 1.2 + r() * 1.5
     const sc = 0.6 + r() * 0.7
-    rim.add(boulderGeo(Math.floor(r() * 1e6), [0.5, 0.5, 0.52]).geo, Matrix.Scaling(sc, sc, sc).multiply(Matrix.Translation(Math.cos(a) * d, -0.4, Math.sin(a) * d)))
+    rim.add(boulderGeo(Math.floor(r() * 1e6), [0.27, 0.26, 0.25]).geo, Matrix.Scaling(sc, sc, sc).multiply(Matrix.Translation(Math.cos(a) * d, -0.4, Math.sin(a) * d)))
     boxF(ctx, f, Math.cos(a) * d, 0.5 * sc, Math.sin(a) * d, 2.2 * sc, 1.2 * sc, 2.2 * sc)
   }
-  place(ctx, rim, f, `rising_rim_${s.key}`, 'palestone')
+  // (the land's own rock - its cliffs' photo and relief: the crystal lands' pale stone read as plaster lumps here)
+  place(ctx, rim, f, `rising_rim_${s.key}`, 'cliff')
   const floaters = new Geo()
   for (let i = 0; i < 14; i++) {
     const a = r() * TAU, d = 3.5 + r() * 6
     const sc = 0.25 + r() * 0.55
-    floaters.add(boulderGeo(Math.floor(r() * 1e6), [0.55, 0.56, 0.6]).geo,
+    floaters.add(boulderGeo(Math.floor(r() * 1e6), [0.3, 0.29, 0.28]).geo,
       Matrix.Scaling(sc, sc, sc).multiply(Matrix.RotationYawPitchRoll(r() * TAU, r() * 2, r() * 2)).multiply(Matrix.Translation(Math.cos(a) * d, 1.5 + r() * 9, Math.sin(a) * d)))
   }
-  const orbit = floaters.toMesh(`rising_stones_${s.key}`, scene, ctx.material('palestone'))
+  const orbit = floaters.toMesh(`rising_stones_${s.key}`, scene, ctx.material('cliff'))
   orbit.position.set(f.ox, f.oy, f.oz)
   const spin = 0.05 + r() * 0.05
   let t = r() * 10
@@ -1080,17 +1081,36 @@ function buildRising(ctx, s) {
     mist.particleTexture = mistTex(scene)
     mist.emitter = new Vector3(bx, by, bz)
     mist.minEmitBox = new Vector3(-2, 0, -2); mist.maxEmitBox = new Vector3(2, 0.5, 2)
-    mist.color1 = new Color4(0.88, 0.93, 0.95, 0.18); mist.color2 = new Color4(0.8, 0.86, 0.9, 0.1)
+    // (a veil, not a cloud: big and bright, piled 60 deep, it bloomed into a white blob over the column's foot)
+    mist.color1 = new Color4(0.86, 0.92, 0.95, 0.16); mist.color2 = new Color4(0.8, 0.86, 0.9, 0.09)
     mist.colorDead = new Color4(0.8, 0.85, 0.9, 0)
-    mist.minSize = 1.5; mist.maxSize = 3.5
-    mist.minLifeTime = 1.5; mist.maxLifeTime = 3
-    mist.emitRate = 20
+    mist.minSize = 0.9; mist.maxSize = 2.2
+    mist.minLifeTime = 1.2; mist.maxLifeTime = 2.4
+    mist.emitRate = 12
+    // (blended, not added: the default ONEONE ignores alpha - every puff added full white, and they piled into hard white discs)
+    mist.blendMode = ParticleSystem.BLENDMODE_STANDARD
     mist.direction1 = new Vector3(-0.8, 1.2, -0.8); mist.direction2 = new Vector3(0.8, 2.6, 0.8)
     mist.minEmitPower = 0.5; mist.maxEmitPower = 1.2
     mist.gravity = new Vector3(0, 0.2, 0)
     mist.updateSpeed = 0.016
     mist.start()
-    ctx.meshes.push({ dispose: () => { rain.dispose(false); mist.dispose(false) } })
+    // droplets torn off the foot, thrown up and out and falling back to the pond
+    const spray = new ParticleSystem(`rising_spray_${s.key}`, 220, scene)
+    spray.particleTexture = mistTex(scene)
+    spray.emitter = new Vector3(bx, by + 0.3, bz)
+    spray.createCylinderEmitter(1.6, 0.6, 0.2, 0.4)
+    spray.color1 = new Color4(0.86, 0.93, 1.0, 0.55); spray.color2 = new Color4(0.75, 0.86, 0.95, 0.4)
+    spray.colorDead = new Color4(0.7, 0.8, 0.9, 0)
+    spray.minSize = 0.05; spray.maxSize = 0.14
+    spray.minLifeTime = 0.8; spray.maxLifeTime = 1.6
+    spray.emitRate = 90
+    spray.minEmitPower = 2.5; spray.maxEmitPower = 5.5
+    spray.gravity = new Vector3(0, -9.8, 0)
+    spray.billboardMode = ParticleSystem.BILLBOARDMODE_STRETCHED
+    spray.blendMode = ParticleSystem.BLENDMODE_STANDARD
+    spray.updateSpeed = 0.016
+    spray.start()
+    ctx.meshes.push({ dispose: () => { rain.dispose(false); mist.dispose(false); spray.dispose(false) } })
   }
   return { kind: 'rising', key: s.key, x: s.x, y: s.H, z: s.z, spots: [{ name: 'pond', x: s.x, y: s.pool.level, z: s.z }] }
 }

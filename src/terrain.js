@@ -66,6 +66,9 @@ const FRAG = /* glsl */`
   uniform sampler2D rockNrm;
   uniform sampler2D rockNrm2;
   uniform sampler2D cliffNrm;
+  // emberfrost's rock (basalt.jpg - the dark_rock scan) and its bumps
+  uniform sampler2D basaltTex;
+  uniform sampler2D basaltNrm;
 
   uniform vec3  sunDir;
   uniform vec3  sunColor;
@@ -172,6 +175,37 @@ ${REALM_GLSL}
     return col;
   }
 
+  // stochastic() with a TURN as well as an offset per cell - for a picture
+  // with a grain to it (the basalt scan's strata), which only shifted would
+  // still rule the whole plane in parallel rows. The gradients turn with the
+  // picture, and its bumps turn back into the plane's own axes
+  vec3 stochTurn(sampler2D tex, sampler2D nrm, vec2 p, vec4 g, float cellSize, float freq, float nw, inout vec2 acc) {
+    // the cells' borders wander - straight bands between turned copies
+    // ruled the ground in a grid
+    vec2 q  = (p + (vec2(vnoise(p * 0.045), vnoise(p * 0.045 + 7.0)) - 0.5) * cellSize * 0.9) / cellSize;
+    vec2 c  = floor(q);
+    vec2 bl = smoothstep(0.5 - STOCH_BAND, 0.5 + STOCH_BAND, fract(q));
+    bool bump = nw > 0.002;
+    vec3 col = vec3(0.0);
+    vec2 t = vec2(0.0);
+    for (int k = 0; k < 4; k++) {
+      float ox = float(k - (k / 2) * 2), oy = float(k / 2);
+      float w = (ox > 0.5 ? bl.x : 1.0 - bl.x) * (oy > 0.5 ? bl.y : 1.0 - bl.y);
+      if (w <= 0.0) continue;
+      vec2 h = hashCell(c + vec2(ox, oy));
+      float cs = cos(h.x * 6.2832), sn = sin(h.x * 6.2832);
+      vec2 uv = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y) * freq + h;
+      vec4 gg = vec4(cs * g.x - sn * g.y, sn * g.x + cs * g.y, cs * g.z - sn * g.w, sn * g.z + cs * g.w) * freq;
+      col += TEX(tex, uv, gg).rgb * w;
+      if (bump) {
+        vec2 tn = (TEX(nrm, uv, gg).rg * 2.0 - 1.0) * vec2(1.0, uNormalFlipY);
+        t += vec2(cs * tn.x + sn * tn.y, -sn * tn.x + cs * tn.y) * w;
+      }
+    }
+    if (bump) acc += t * nw;
+    return col;
+  }
+
   // a layer across the three projections, each skipped where it adds nothing
   vec3 triplanar(sampler2D tex, sampler2D nrm, float cellSize, float freq, float nw) {
     vec3 col = vec3(0.0);
@@ -236,7 +270,7 @@ ${REALM_GLSL}
     // the bumps: full near the camera, gone by uNormalFar (and no normal map
     // read past it); snow and sand lie smooth
     float nFade = uNormalFar > 0.0 ? (1.0 - smoothstep(uNormalFar * 0.6, uNormalFar, camD)) * uNormalStrength : 0.0;
-    float bumpKeep = nFade * (1.0 - snowW) * (1.0 - wT * 0.85);
+    float bumpKeep = nFade * (1.0 - snowW) * (1.0 - wT * 0.85) * (1.0 - wE);
 
     // ── grass - one of the three pictures, or two while one gives way to the
     // next far from spawn (uDist - the same for every pixel, so these
@@ -275,10 +309,23 @@ ${REALM_GLSL}
     float nwR = (vSplat.z * (1.0 - hr) + hr) * bumpKeep * ROCK_BUMP;
     float wBase = (1.0 - rockBlend) * (1.0 - cliffW), wDirt = rockBlend * (1.0 - cliffW);
     vec3 cRockBase = vec3(0.0), cRockDirt = vec3(0.0), cCliff = vec3(0.0);
-    if ((needRock > 0.002 && wBase > 0.002) || wE > 0.003 || wC > 0.003) cRockBase = triplanar(rockTex, rockNrm, 32.0, 0.095, nwR * wBase);
+    if ((needRock > 0.002 && wBase > 0.002) || wC > 0.003) cRockBase = triplanar(rockTex, rockNrm, 32.0, 0.095, nwR * wBase);
     if (needRock > 0.002 && wDirt > 0.002) cRockDirt = triplanar(rockTex2, rockNrm2, 44.0, 0.060, nwR * wDirt);
     if (needRock > 0.002 && cliffW > 0.002) cCliff = triplanar(cliffTex, cliffNrm, 40.0, 0.07, nwR * cliffW);
     vec3 cRock = mix(mix(cRockBase, cRockDirt, rockBlend), cCliff, cliffW);
+
+    // emberfrost's basalt (the dark_rock scan, ~2.4 m, laid ~7.5 m to a
+    // repeat on the flat - its fine cracks at 3 m read as dried mud - and
+    // ~6 m on the walls): turned as well as shifted per cell on the flat, where its
+    // strata would rule a plate in rows - on the walls they lie as strata do.
+    // Full bumps wherever it is, whatever the splat: it is all rock
+    vec3 cBasalt = vec3(0.0);
+    if (wE > 0.003) {
+      float nwB = wE * nFade * (1.0 - snowW) * ROCK_BUMP;
+      if (tB.x > 0.0) cBasalt += stochastic(basaltTex, basaltNrm, vPos.yz, gX, 20.0, 0.17, nwB * tB.x, nAccX) * tB.x;
+      if (tB.y > 0.0) cBasalt += stochTurn(basaltTex, basaltNrm, vPos.xz, gY, 18.0, 0.13, nwB * tB.y, nAccY) * tB.y;
+      if (tB.z > 0.0) cBasalt += stochastic(basaltTex, basaltNrm, vPos.xy, gZ, 20.0, 0.17, nwB * tB.z, nAccZ) * tB.z;
+    }
 
     // ── each realm's look, laid over the native land's grass and rock (the
     // strange lands paint over it below, wherever they lie)
@@ -387,7 +434,18 @@ ${REALM_GLSL}
       if (fine && wE + wC > 0.003) detail = mix(0.5, vnoise(vPos.xz * 0.35) * 0.5 + vnoise(vPos.xz * 1.7) * 0.5, near);
       vec3 b = vec3(0.0);
       if (wE > 0.003) {
-        vec3 basalt = vec3(0.13, 0.12, 0.14) * (0.6 + luma(cRockBase) * 1.3) * (0.8 + detail * 0.4);
+        // basalt: the scan, lifted a little (it is near black) and varied
+        // over tens of metres so no stretch of it repeats another, with ash
+        // settled in drifts on the flats - burnt off near the lava
+        // (charcoal, not the scan's brown - under a warm sun it read as mud),
+        // with rust-red scoria showing through in places
+        float macro = vnoise(vPos.xz * 0.011 + 2.0) * 0.6 + vnoise(vPos.xz * 0.043) * 0.4;
+        vec3 basalt = mix(vec3(luma(cBasalt)), cBasalt, 0.4) * vec3(0.94, 0.96, 1.04) * (0.95 + 0.65 * macro);
+        float scoria = smoothstep(0.6, 0.82, vnoise(vPos.xz * 0.016 + 31.0) * 0.7 + vnoise(vPos.xz * 0.07 + 2.0) * 0.3);
+        basalt = mix(basalt, vec3(0.2, 0.095, 0.065) * (0.55 + luma(cBasalt) * 3.0), scoria * 0.55);
+        float ash = smoothstep(0.52, 0.78, vnoise(vPos.xz * 0.021 + 17.0) * 0.65 + vnoise(vPos.xz * 0.085 + 4.0) * 0.35)
+                  * smoothstep(0.78, 0.95, N.y) * smoothstep(1.5, 4.0, vPos.y - vBiome2.y);
+        basalt = mix(basalt, vec3(0.25, 0.235, 0.22) * (0.7 + luma(cBasalt) * 2.4), ash * 0.75);
         b += basalt * wE;
       }
       if (wT > 0.003) {
@@ -397,9 +455,10 @@ ${REALM_GLSL}
         float ripple = 0.0;
         if (fine) {
           float rp = dot(vPos.xz, vec2(0.8, 0.6)) * 1.5 + vnoise(vPos.xz * 0.09) * 7.0;
-          ripple = (sin(rp) * 0.5 + 0.5) * smoothstep(0.3, 0.8, vnoise(vPos.xz * 0.04 + 3.0)) * near;
+          ripple = (sin(rp) * 0.5 + 0.5) * smoothstep(0.3, 0.8, vnoise(vPos.xz * 0.04 + 3.0)) * max(near, 0.45);
         }
-        vec3 sand = vec3(1.0, 0.8, 0.5) * (0.82 + luma(cRoad) * 0.5) * (0.84 + drift * 0.28) * (0.95 + ripple * 0.08);
+        // (a real sand's tone, the photo's grain in it, the ripples' shade - it was a near-white yellow under the sun, blank)
+        vec3 sand = vec3(0.7, 0.6, 0.47) * (0.66 + luma(cRoad) * 0.75) * (0.8 + drift * 0.36) * (0.9 + ripple * 0.16);
         if (fine) {
           float pebble = step(0.985, hash21(floor(vPos.xz * 2.2)));
           sand = mix(sand, vec3(0.32, 0.27, 0.22), pebble * 0.7 * near);
@@ -409,44 +468,53 @@ ${REALM_GLSL}
       if (wM > 0.003) {
         // meadow - bright grass (the round painted blossoms that dotted it
         // were taken out in 2026-12 - flowers only from the host's photos)
-        vec3 meadow = vec3(0.36, 0.66, 0.36) * (0.62 + luma(cGrass) * 1.1);
+        // (a meadow green, not a neon one)
+        vec3 meadow = vec3(0.33, 0.56, 0.3) * (0.62 + luma(cGrass) * 1.1);
         b += meadow * wM;
       }
       if (wC > 0.003) {
-        // crystal - pale stone split by fine cracks
+        // crystal - pale stone, a few long thin cracks in it (the cell net
+        // that split all of it read as cheap tiling - the host's user,
+        // 2026-12-13): an isoline of warped noise, its distance in metres,
+        // at least a pixel wide far off
         float crack = 0.0;
-        if (fine) {
-          vec2 cw = vPos.xz * 0.13 + vec2(vnoise(vPos.xz * 0.04), vnoise(vPos.xz * 0.04 + 9.0)) * 1.6;
-          vec2 cc = cells(cw);
-          crack = (1.0 - smoothstep(0.0, 0.03, cc.y - cc.x)) * near;
+        {
+          vec2 cq = vPos.xz + vec2(vnoise(vPos.xz * 0.02), vnoise(vPos.xz * 0.02 + 9.0)) * 24.0;
+          float c0 = vnoise(cq * 0.06);
+          float cgx = vnoise((cq + vec2(0.3, 0.0)) * 0.06) - c0;
+          float cgz = vnoise((cq + vec2(0.0, 0.3)) * 0.06) - c0;
+          float cd = abs(c0 - 0.5) / max(length(vec2(cgx, cgz)) / 0.3, 0.0005);
+          float cpx = max(length(vec2(length(dpx.xz), length(dpy.xz))), 0.002);
+          float cw = 0.03 + 0.05 * vnoise(vPos.xz * 0.05 + 2.0);
+          float cwv = max(cw, cpx * 0.6);
+          crack = (1.0 - smoothstep(cwv, cwv + cpx * 1.3, cd)) * (cw / cwv) * smoothstep(0.35, 0.6, vnoise(vPos.xz * 0.015 + 5.0));
         }
-        vec3 pale = vec3(0.74, 0.72, 0.84) * (0.6 + luma(cRockBase) * 0.8) * (0.85 + detail * 0.3) * (1.0 - crack * 0.3);
+        vec3 pale = mix(vec3(0.76, 0.75, 0.82), vec3(luma(cRockBase)) * vec3(1.0, 1.0, 1.08), 0.35) * (0.74 + luma(cRockBase) * 0.5) * (0.88 + detail * 0.24) * (1.0 - crack * 0.55);
         b += pale * wC;
       }
       if (wN > 0.003) b += (cGrass * vec3(0.38, 0.58, 0.42) + vec3(0.012, 0.03, 0.022)) * wN;
       alb = mix(alb, b / max(wsum, 0.0001), clamp(wsum, 0.0, 1.0) * (1.0 - vSplat.y * 0.75));
 
       if (wE > 0.003) {
-        float lava = vBiome2.y;
-        // magma showing through cracks in the basalt - broad plates with a
-        // few live veins between them (seen from afar), the rest gone cold
-        // and dark, and a finer craze of hairline cracks that only glow
-        // faintly (near only)
-        vec2 vw = vPos.xz * 0.075 + vec2(vnoise(vPos.xz * 0.025), vnoise(vPos.xz * 0.025 + 4.0)) * 1.8;
-        vec2 c = cells(vw);
-        float width = 0.03 + 0.06 * vnoise(vPos.xz * 0.05);
-        float vein = 1.0 - smoothstep(0.0, width, c.y - c.x);
-        float live = smoothstep(0.38, 0.62, vnoise(vPos.xz * 0.028 + 7.0));
-        float craze = 0.0;
-        if (fine) {
-          vec2 c2 = cells(vPos.xz * 0.26 + vec2(vnoise(vPos.xz * 0.09 + 2.0)) * 1.2);
-          craze = (1.0 - smoothstep(0.0, 0.035, c2.y - c2.x)) * near;
+        // THE LAVA'S HEAT ON THE ROCK (the host's user, 2026-12-13, twice: the
+        // plate net and the orange smear "looks stupid", then thin glowing
+        // lines laid over the hills "still ugly and odd" - fire has no
+        // business on cold rock twenty metres over the melt, and cracks of it
+        // in the banks read as worms of neon). The plates are cold basalt.
+        // The heat is only at the lava: the rock it touches red hot in a
+        // thin skin, brightest in the scan's own crevices, and the melt's
+        // light on the rock above - LIGHT, the rock's own colour times it, so
+        // it shows the rock instead of painting over it, gone within metres
+        float over = vPos.y - vBiome2.y;
+        if (over < 4.5 && over > -0.4) {
+          float px = max(length(vec2(length(dpx.xz), length(dpy.xz))), 0.002);
+          float flick = 0.82 + 0.18 * sin(uTime * 1.3 + vnoise(vPos.xz * 0.15) * 9.0);
+          vec3 deep = vec3(0.7, 0.09, 0.015);
+          glow += alb * vec3(1.0, 0.4, 0.13) * 2.6 * exp(-max(over, 0.0) / 1.0) * flick * wE;
+          float seam = 1.0 - smoothstep(0.035, 0.12, luma(cBasalt));
+          float skin = 1.0 - smoothstep(0.0, 0.3 + px, over);
+          glow += deep * skin * (0.2 + 0.8 * seam) * flick * wE;
         }
-        float pulse = 0.6 + 0.4 * sin(uTime * 1.1 + c.x * 7.0 + vPos.z * 0.04);
-        float heat = 1.0 - smoothstep(lava - 0.2, lava + 1.4, vPos.y);
-        vec3 magma = mix(vec3(1.0, 0.22, 0.04), vec3(1.0, 0.55, 0.12), pulse);
-        glow += magma * ((vein * live + craze * live * 0.25) * pulse * 0.9 + heat * 0.55) * wE;
-        alb *= 1.0 - (vein * 0.7 + craze * 0.3) * wE;
       }
       if (wC > 0.003 && fine) {
         // shards of crystal in the stone catching the light
@@ -712,7 +780,7 @@ function createMaterial(scene) {
     uniforms:   ['worldViewProjection', 'world', 'sunDir', 'sunColor', 'ambientColor', 'uDist', 'uTime',
                  'uNormalFar', 'uNormalStrength', 'uBumpLight', 'uNormalFlipY', ...FOG_UNIFORM_NAMES],
     samplers:   ['grassTex', 'grassTex2', 'grassTex3', 'rockTex', 'rockTex2', 'roadTex', 'cliffTex', 'mossTex',
-                 'grassNrm', 'rockNrm', 'rockNrm2', 'cliffNrm'],
+                 'grassNrm', 'rockNrm', 'rockNrm2', 'cliffNrm', 'basaltTex', 'basaltNrm'],
   })
 
   const { grass, darkGrass1, darkGrass2, rockdirt, rockdirt2, road } = groundSplatMaps()
@@ -732,12 +800,15 @@ function createMaterial(scene) {
 
   // the optional ones: stand-ins now, the real ones as they arrive
   // (textures.js - a ShaderMaterial waits for every texture it holds)
-  const { flat, normals, cliff, moss } = groundDetailMaps()
+  const { flat, normals, cliff, moss, basalt } = groundDetailMaps()
   mat.setTexture('cliffTex', rockdirt)
   cliff?.whenReady(tex => mat.setTexture('cliffTex', tex))
   mat.setTexture('mossTex', grass)
   moss?.whenReady(tex => mat.setTexture('mossTex', tex))
-  for (const [sampler, key] of [['grassNrm', 'grass'], ['rockNrm', 'rockdirt'], ['rockNrm2', 'rockdirt2'], ['cliffNrm', 'cliff']]) {
+  // emberfrost's basalt (and the lava's crust, lava.js) - rockdirt till it loads
+  mat.setTexture('basaltTex', rockdirt)
+  basalt?.whenReady(tex => mat.setTexture('basaltTex', tex))
+  for (const [sampler, key] of [['grassNrm', 'grass'], ['rockNrm', 'rockdirt'], ['rockNrm2', 'rockdirt2'], ['cliffNrm', 'cliff'], ['basaltNrm', 'basalt']]) {
     if (flat) mat.setTexture(sampler, flat)
     normals?.[key]?.whenReady(tex => mat.setTexture(sampler, tex))
   }

@@ -103,7 +103,8 @@ export const MATERIALS = {
   crystal2:  { texture: 'ice', texScale: 0.3, texMix: 0.3, rim: CRYSTAL_PALETTES[2].rim, rimPower: 2, glow: CRYSTAL_PALETTES[2].glow, pulse: 0.35, lift: 0.14 },
   needle:    { texture: 'bark', texScale: 0.6, texMix: 0.5, glow: [0.5, 1.0, 0.85], pulse: 0.4, sway: 1.8, swayHeight: 200, fogScale: 0.8, lift: 0.07, surface: false },
   mushroom:  { texture: 'plain', texMix: 0, glow: [0.35, 1.0, 0.75], pulse: 0.35, lift: 0.1 },
-  cloud:     { texture: 'cloud', texScale: 0.18, texMix: 0.55, rim: [0.2, 0.22, 0.26], rimPower: 1.6, glow: [0.46, 0.48, 0.52], lift: 0.26 },
+  // (lit by the sun, its belly grey: a glow of 0.46 bloomed every cloud into a flat white blob)
+  cloud:     { texture: 'cloud', texScale: 0.18, texMix: 0.55, rim: [0.2, 0.22, 0.26], rimPower: 1.6, glow: [0.13, 0.14, 0.16], lift: 0.22 },
   // the special places (builders.js)
   stone:     { texture: 'stone', texScale: 0.45, texMix: 0.85, lift: 0.05 },
   wood:      { texture: 'wood', texScale: 0.5, texMix: 0.85, lift: 0.05 },

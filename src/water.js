@@ -1,6 +1,7 @@
 import { Mesh, MeshBuilder, ShaderMaterial, VertexData, Vector3, Color3, RawTexture, Engine, Texture } from '@babylonjs/core'
 import { WATER_LEVEL, terrainHeight, riverStrength } from './world'
 import { riverCenterX, riverProfileAt } from './river'
+import { biomeWeightsAt } from './biomes'
 import { drawnHeight } from './ground'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
 
@@ -71,20 +72,54 @@ ${FOG_FACTOR_GLSL}
     return (a + b) * 0.65;
   }
 
-  vec3 swampColor(vec3 wpos, out float ripple) {
-    float r1 = sin(wpos.x * 0.18 + uTime * 0.9) * sin(wpos.z * 0.22 + uTime * 0.7);
-    float r2 = sin(wpos.x * 0.11 - uTime * 0.6) * sin(wpos.z * 0.13 + uTime * 1.1);
-    ripple = (r1 + r2) * 0.5;
-    vec3 deep    = vec3(0.05, 0.14, 0.09);
-    vec3 shallow = vec3(0.16, 0.28, 0.14);
-    vec3 col = mix(deep, shallow, clamp(ripple * 0.5 + 0.5, 0.0, 1.0));
-    vec3 viewDir = normalize(uCamPos - wpos);
-    vec3 nrm = normalize(vec3(ripple * 0.08, 1.0, ripple * 0.06));
-    vec3 halfV   = normalize(normalize(sunDir) + viewDir);
-    float spec   = pow(max(dot(nrm, halfV), 0.0), 80.0);
-    col += vec3(0.75, 0.80, 0.62) * spec * 0.3;
+  // A LAKE (the host's user, 2026-12-13, of the dark green sheet with two
+  // sine ripples it was: make the water realistic). Small wind-waves - six
+  // trains crossing, each its own way, size and speed, bent by noise so none
+  // runs straight, the small ones let go with distance before they can
+  // shimmer - and on them the sky where you look along the water
+  // (fresnel), the water's own dark colour where you look down into it,
+  // clearer over the shallows, and the sun glittering
+  vec3 lakeNormal(vec2 p, float dist) {
+    vec2 q = p + vec2(vnoise(p * 0.09), vnoise(p * 0.09 + 3.7)) * 4.5 + vec2(vnoise(p * 0.31 + 1.3), vnoise(p * 0.31 + 8.1)) * 1.2;
+    float far = 1.0 - smoothstep(25.0, 140.0, dist);
+    vec2 g = vec2(0.0);
+    vec2 d;
+    float ph;
+    // (gentle long ones - big ones printed stripes of sky across the whole lake - and most of the
+    // roughness in the small ones, many ways at once)
+    d = vec2(0.82, 0.57);  ph = dot(q, d) * 0.55 + uTime * 0.9;  g += 0.03 * 0.55 * cos(ph) * d;
+    d = vec2(-0.45, 0.89); ph = dot(q, d) * 0.85 + uTime * 1.1;  g += 0.025 * 0.85 * cos(ph) * d;
+    d = vec2(0.97, -0.24); ph = dot(q, d) * 1.4 + uTime * 1.45;  g += 0.022 * 1.4 * cos(ph) * d;
+    d = vec2(-0.71, -0.7); ph = dot(q, d) * 2.3 + uTime * 1.9;   g += 0.017 * 2.3 * cos(ph) * d * (0.4 + 0.6 * far);
+    d = vec2(0.2, 0.98);   ph = dot(q, d) * 3.8 + uTime * 2.4;   g += 0.012 * 3.8 * cos(ph) * d * far;
+    d = vec2(0.93, 0.36);  ph = dot(q, d) * 6.1 + uTime * 3.1;   g += 0.008 * 6.1 * cos(ph) * d * far;
+    d = vec2(-0.3, -0.95); ph = dot(q, d) * 9.3 + uTime * 3.8;   g += 0.005 * 9.3 * cos(ph) * d * far;
+    d = vec2(-0.96, 0.27); ph = dot(q, d) * 13.7 + uTime * 4.6;  g += 0.0032 * 13.7 * cos(ph) * d * far;
+    // gusts: patches of rougher water drifting across it
+    g *= 0.7 + 0.6 * vnoise(p * 0.03 + vec2(uTime * 0.04, -uTime * 0.03));
+    return normalize(vec3(-g.x, 1.0, -g.y));
+  }
+  vec3 lakeColor(vec3 wpos, float depth, out float alpha) {
+    vec3 toEye = uCamPos - wpos;
+    float dist = length(toEye);
+    vec3 V = toEye / max(dist, 0.001);
+    vec3 N = lakeNormal(wpos.xz, dist);
+    float cosV = max(dot(N, V), 0.0);
+    float fres = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
+    vec3 R = reflect(-V, N);
     float bright = clamp(length(sunColor) * 1.4, 0.25, 1.0);
-    return col * bright;
+    vec3 horizon = uFogColor;
+    vec3 zenith = mix(uFogColor, vec3(0.26, 0.44, 0.74), 0.65) * bright;
+    vec3 sky = mix(horizon, zenith, pow(clamp(R.y, 0.0, 1.0), 0.55));
+    float shallow = 1.0 - smoothstep(0.0, 3.0, depth);
+    vec3 body = mix(vec3(0.02, 0.075, 0.085), vec3(0.07, 0.19, 0.17), shallow) * bright;
+    vec3 col = mix(body, sky, fres);
+    vec3 L = normalize(sunDir);
+    float sharp = pow(max(dot(R, L), 0.0), 260.0);
+    float soft = pow(max(dot(R, L), 0.0), 36.0);
+    col += sunColor * (sharp * 2.6 + soft * 0.12);
+    alpha = mix(mix(0.55, 0.93, smoothstep(0.0, 2.5, depth)), 1.0, fres * 0.8);
+    return col;
   }
 `
 
@@ -108,15 +143,15 @@ const NEAR_FRAG = SHARED_FRAG_TOP + /* glsl */`
   void main() {
     if (length(vWorld.xz - uCamPos.xz) > uNearR) discard;
     if (vDepth <= 0.0) discard;
-    float ripple;
-    vec3 col = swampColor(vWorld, ripple);
-    // scum along the waterline - pond weed and froth collected at the edge,
-    // broken up so it never reads as a drawn outline
+    float body;
+    vec3 col = lakeColor(vWorld, vDepth, body);
+    // froth and a little weed collected along the waterline, broken up so it
+    // never reads as a drawn outline
     float n = vnoise(vWorld.xz * 0.45 + vec2(uTime * 0.05, 0.0)) * 0.6 + vnoise(vWorld.xz * 1.9) * 0.4;
-    float rim = (1.0 - smoothstep(0.0, 0.9, vDepth)) * smoothstep(0.45, 0.9, n);
-    col = mix(col, vec3(0.26, 0.33, 0.15), rim * 0.45);
+    float rim = (1.0 - smoothstep(0.0, 0.6, vDepth)) * smoothstep(0.5, 0.9, n);
+    col = mix(col, vec3(0.42, 0.46, 0.38) * clamp(length(sunColor) * 1.4, 0.25, 1.0), rim * 0.35);
     col = mix(col, nightSurface(vWorld), uNight);
-    float a = smoothstep(0.0, 0.8, vDepth) * 0.9;
+    float a = smoothstep(0.0, 0.5, vDepth) * body;
     a = max(a, rim * 0.5 * smoothstep(0.0, 0.12, vDepth));
     col = mix(col, uFogColor, fogFactor(vWorld));
     gl_FragColor = vec4(col, a);
@@ -139,11 +174,11 @@ const FAR_FRAG = SHARED_FRAG_TOP + /* glsl */`
   varying vec3 vWorld;
   void main() {
     if (length(vWorld.xz - uCamPos.xz) <= uNearR) discard;
-    float ripple;
-    vec3 col = swampColor(vWorld, ripple);
+    float body;
+    vec3 col = lakeColor(vWorld, 8.0, body);
     col = mix(col, nightSurface(vWorld), uNight);
     col = mix(col, uFogColor, fogFactor(vWorld));
-    gl_FragColor = vec4(col, 0.88);
+    gl_FragColor = vec4(col, 0.93);
   }
 `
 
@@ -200,7 +235,9 @@ function buildLakeChunk(scene, mat, ox, oz, step) {
   for (let iz = 0; iz < n; iz++)
     for (let ix = 0; ix < n; ix++) {
       const x = ox + ix * LATTICE, z = oz + iz * LATTICE
-      depth[iz * n + ix] = inRiverBed(x, z) ? -1 : WATER_LEVEL - ground(x, z)
+      // nor in emberfrost: its lava channels can dip under the waterline,
+      // and a pond lay in the melt
+      depth[iz * n + ix] = inRiverBed(x, z) || biomeWeightsAt(x, z).emberfrost > 0.25 ? -1 : WATER_LEVEL - ground(x, z)
     }
 
   const positions = [], depths = [], indices = []

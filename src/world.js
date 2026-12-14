@@ -158,18 +158,18 @@ export function lavaLevelAt(x, z) {
 // The untouched landscape, BEFORE the river is cut into it. Split out of
 // terrainHeight so the river carve below can read the land it is carving
 // without calling back into the function it is part of.
-function baseHeight(x, z) {
-  return levelRoads(x, z, landHeight(x, z))
+function baseHeight(x, z, sited = false) {
+  return levelRoads(x, z, landHeight(x, z, sited))
 }
 
 // the land before the roads are levelled into it - what a road's own surface
 // is smoothed from
-function landHeight(x, z) {
+function landHeight(x, z, sited = false) {
   const native = nativeShape(x, z)
   // biomes (biomes.js) - zero everywhere but the wilds, so roads, the hub,
   // the river and anything a host built near them keep their old ground
   const w = biomeWeightsAt(x, z)
-  let h = native + biomeHeightDelta(x, z, w)
+  let h = native + biomeHeightDelta(x, z, w, sited)
   // emberfrost's fissures fill with lava no deeper than LAVA_DEPTH. Cut to
   // their full depth (6 under the land) the lava was taller than a player,
   // who sank under the glowing surface into a dark trench too steep to climb
@@ -466,8 +466,17 @@ function carveRiver(x, z, h) {
 export function groundBeforeSites(x, z) {
   return carveRiver(x, z, baseHeight(x, z))
 }
-setGroundSource(groundBeforeSites)
-setLavaSource(lavaLevelAt)
+// The special places are sited on the land with emberfrost's fissures as
+// they were before they widened (biomes.js emberDeltaSited) - the same
+// spots, at the same levels, as every record of them kept elsewhere
+function groundSitedOn(x, z) {
+  return carveRiver(x, z, baseHeight(x, z, true))
+}
+function lavaSitedOn(x, z) {
+  return Math.min(levelLayout(x, z, nativeShape(x, z) - LAVA_DROP), groundSitedOn(x, z) + LAVA_DEPTH)
+}
+setGroundSource(groundSitedOn)
+setLavaSource(lavaSitedOn)
 
 export function terrainHeight(x, z) {
   return applySites(x, z, carveRiver(x, z, baseHeight(x, z)))

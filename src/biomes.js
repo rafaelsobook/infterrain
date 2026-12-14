@@ -187,13 +187,38 @@ export function dominantBiome(w, min = 0.35) {
 // on RIVER_VARIANTS).
 
 // basalt plates split by fissures. The fissures sit below lavaLevelAt, the
-// plates above it, so lava fills the cracks between them
-function emberDelta(x, z) {
-  const c = cellular(x, z, 104, SEED + 11)
-  const plate = smoothstep(3, 18, c.edge)
+// plates above it, so lava fills the cracks between them.
+// The fissures are channels ~25 wide (the floor out to EMBER_FLOOR of the
+// border between two plates, the walls up to EMBER_WALL). They were 6 wide
+// on a ground drawn every 16 - the mesh caught one only where a vertex
+// happened to fall in it, so the lava showed as scattered angular pits
+// instead of the rivers between the plates (the host's user, 2026-12-13:
+// "still looks ugly and odd")
+// The plates are where they always were (the same cells) - only the gaps
+// between them widened.
+const EMBER_CELL = 104
+const EMBER_FLOOR = 7
+const EMBER_WALL = 18
+function emberPlate(c) { return smoothstep(EMBER_FLOOR, EMBER_WALL, c.edge) }
+function emberShape(c, x, z, plate) {
   const lift = 2.5 + hash(c.cx, c.cz, SEED + 12) * 4.5
   const crust = (ridged(x * 0.011, z * 0.011, SEED + 13, 3) - 0.5) * 3
   return plate * (lift + crust) - (1 - plate) * 6
+}
+function emberDelta(x, z) {
+  const c = cellular(x, z, EMBER_CELL, SEED + 11)
+  return emberShape(c, x, z, emberPlate(c))
+}
+// The fissures as they were before they widened (3..18 of the border). The
+// special places (sites.js) are still SITED on this ground - where they
+// stand, how level they sit - so not one of them moved when the channels
+// widened: the server's hidden-loot records (wells, grottos, falls) and the
+// films are fixed to where they are. Each flattens its own footprint, so it
+// still stands on its own level
+function emberPlateSited(c) { return smoothstep(3, 18, c.edge) }
+function emberDeltaSited(x, z) {
+  const c = cellular(x, z, EMBER_CELL, SEED + 11)
+  return emberShape(c, x, z, emberPlateSited(c))
 }
 
 // long dunes, gentle on the windward face and steeper behind the crest
@@ -230,12 +255,16 @@ export function biomeStrength(x, z) {
   return lerp(0.6, 1, smoothstep(900, 2800, Math.hypot(x - SPAWN_X, z - SPAWN_Z)))
 }
 
-/** The height every biome adds here, weighted. 0 in native land. */
-export function biomeHeightDelta(x, z, w = biomeWeightsAt(x, z)) {
+/**
+ * The height every biome adds here, weighted. 0 in native land. `sited`:
+ * emberfrost's fissures as the special places were sited on (see
+ * emberDeltaSited), not as drawn.
+ */
+export function biomeHeightDelta(x, z, w = biomeWeightsAt(x, z), sited = false) {
   if (w.wild <= 0.001) return 0
   const s = biomeStrength(x, z)
   let d = 0
-  if (w.emberfrost > 0.001)  d += w.emberfrost  * emberDelta(x, z)
+  if (w.emberfrost > 0.001)  d += w.emberfrost  * (sited ? emberDeltaSited(x, z) : emberDelta(x, z))
   if (w.thornvine > 0.001)   d += w.thornvine   * thornDelta(x, z)
   if (w.cloudmeadow > 0.001) d += w.cloudmeadow * meadowDelta(x, z)
   if (w.crystal > 0.001)     d += w.crystal     * crystalDelta(x, z)
@@ -250,8 +279,45 @@ export const LAVA_DEPTH = 0.6
 
 /** 0..1 on the plates (cool), toward 0 in a fissure - for glow and placement. */
 export function emberPlateAt(x, z) {
-  const c = cellular(x, z, 104, SEED + 11)
-  return smoothstep(3, 18, c.edge)
+  return emberPlate(cellular(x, z, EMBER_CELL, SEED + 11))
+}
+
+/** emberPlateAt on the fissures the special places were sited by (sites.js). */
+export function emberPlateSitedAt(x, z) {
+  return emberPlateSited(cellular(x, z, EMBER_CELL, SEED + 11))
+}
+
+/**
+ * Which way and how fast the lava runs here, [x, z] in units a second: along
+ * its channel (the border between the two nearest plates), downhill on the
+ * lava's own surface `levelAt` across that stretch of channel, faster where
+ * it falls more steeply. Worked out once per stretch (per pair of plates)
+ * from the stretch's middle, so the whole of it runs one way at one speed
+ * and neighbouring points never disagree; where it lies level, the pair's
+ * own fixed sense.
+ */
+const flowCache = new Map()
+export function emberFlowAt(x, z, levelAt) {
+  const c = cellular(x, z, EMBER_CELL, SEED + 11)
+  // the pair in a fixed order, so both sides of the channel agree
+  const swap = c.px > c.p2x || (c.px === c.p2x && c.pz > c.p2z)
+  const ax = swap ? c.p2x : c.px, az = swap ? c.p2z : c.pz
+  const bx = swap ? c.px : c.p2x, bz = swap ? c.pz : c.p2z
+  const key = ax.toFixed(2) + ',' + az.toFixed(2) + ',' + bx.toFixed(2) + ',' + bz.toFixed(2)
+  let f = flowCache.get(key)
+  if (!f) {
+    let tx = -(bz - az), tz = bx - ax
+    const l = Math.hypot(tx, tz) || 1
+    tx /= l; tz /= l
+    const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5, e = 18
+    const drop = levelAt(mx - tx * e, mz - tz * e) - levelAt(mx + tx * e, mz + tz * e)
+    if (Math.abs(drop) > 0.1 ? drop < 0 : hash(Math.round(ax), Math.round(bz), SEED + 14) < 0.5) { tx = -tx; tz = -tz }
+    const speed = 0.35 + Math.min(1, Math.abs(drop) / (2 * e) * 12) * 0.5
+    f = [tx * speed, tz * speed]
+    if (flowCache.size > 20000) flowCache.delete(flowCache.keys().next().value)
+    flowCache.set(key, f)
+  }
+  return f
 }
 
 export function biomeName(x, z) {

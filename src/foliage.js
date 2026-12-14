@@ -357,6 +357,9 @@ ${SURFACE_GLSL}
       // berries and blossom (a leaf vertex redder than it is green, outside
       // an autumn grove) keep their own colour
       float green = max(vAutumn, smoothstep(-0.02, 0.05, vColor.g - vColor.r));
+      // (a leaf green, not a neon one: the photo a little less saturated and less bright - the host user, 2026-12-13,
+      // of the open world looking generated. Autumn keeps its own colour)
+      leafCol = mix(leafCol, mix(vec3(dot(leafCol, lw)), leafCol, 0.76) * vec3(0.8, 0.88, 0.78), 1.0 - vAutumn);
       alb = mix(alb, leafCol, uPhotoMix * green);
     }
 
@@ -375,14 +378,17 @@ ${SURFACE_GLSL}
       }
     }
 #endif
-    float wrap = mix(0.3, 0.6, leaf);
+    // (a crown has a side away from the sun: at 0.6 the wrap lit it nearly as bright as the near side - flat, no form)
+    float wrap = mix(0.3, 0.38, leaf);
     float diff = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
     float sky = 0.72 + 0.28 * n.y;
-    vec3 col = alb * (sunColor * (0.32 + 0.68 * diff) * mix(1.0, cav, 0.5) + ambientColor * sky * cav + uLift);
+    // the shade inside a crown: its inner layers of leaves and its underside in its own shadow
+    float occ = 1.0 - leaf * (0.36 * (1.0 - smoothstep(0.0, 0.85, vShell)) + 0.22 * smoothstep(0.15, -0.65, n.y));
+    vec3 col = alb * (sunColor * (0.32 + 0.68 * diff) * mix(1.0, cav, 0.5) + ambientColor * sky * cav + uLift) * occ;
 
     // the sun through the leaves
     float back = pow(clamp(dot(-v, L), 0.0, 1.0), 3.0) * leaf;
-    col += alb * sunColor * back * uTrans * (0.8 + 0.7 * (1.0 - diff));
+    col += alb * sunColor * back * uTrans * 0.75 * (0.8 + 0.7 * (1.0 - diff));
     // an alien crown's own light (the realms)
     col += vGlow;
 

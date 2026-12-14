@@ -25,15 +25,20 @@ const NORMAL_PATHS = {
   rockdirt:  './textures/rockdirtnormal.jpg',
   rockdirt2: './textures/rockdirt2normal.jpg',
   cliff:     './textures/rocknormal.jpg',
+  basalt:    './textures/basaltnormal.jpg',
 }
 const CLIFF_PATH = './textures/rock.jpg'
 // the rocky realm's moss between the stones (realms.js) - its stone is
 // rockdirt.jpg (the same picture as the game's rock1.jpg)
 const MOSS_PATH = './textures/grass2.jpg'
+// emberfrost's rock and the crust on its lava: Poly Haven's CC0 "dark_rock"
+// (a 2.4 m scan of charcoal fractured rock, its AO baked into the colour)
+const BASALT_PATH = './textures/basalt.jpg'
 
 let _normals = {}      // key -> optional entry
 let _cliff = null      // optional entry
 let _moss = null       // optional entry
+let _basalt = null     // optional entry
 let _flat = null       // the 1x1 flat normal every bump starts as
 
 // relative (not root-absolute) - resolves against wherever index.html is
@@ -55,6 +60,7 @@ registerPreload(scene => {
   for (const [key, path] of Object.entries(NORMAL_PATHS)) _normals[key] = loadOptional(scene, path)
   _cliff = loadOptional(scene, CLIFF_PATH)
   _moss = loadOptional(scene, MOSS_PATH)
+  _basalt = loadOptional(scene, BASALT_PATH)
 })
 
 // A texture that may not be there: whenReady(fn) calls fn(texture) once it
@@ -87,9 +93,9 @@ export function groundSplatMaps() {
 
 /**
  * The ground's optional textures: { flat, normals: { grass, rockdirt,
- * rockdirt2, cliff }, cliff, moss } - flat is the stand-in normal, the others
- * optional entries (whenReady(fn)).
+ * rockdirt2, cliff, basalt }, cliff, moss, basalt } - flat is the stand-in
+ * normal, the others optional entries (whenReady(fn)).
  */
 export function groundDetailMaps() {
-  return { flat: _flat, normals: _normals, cliff: _cliff, moss: _moss }
+  return { flat: _flat, normals: _normals, cliff: _cliff, moss: _moss, basalt: _basalt }
 }

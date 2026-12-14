@@ -40,7 +40,7 @@ import { hash, smooth, lerp } from './noise'
 import { SPAWN_X, SPAWN_Z, WATER_LEVEL, roadDistance } from './layout'
 import { riverCenterX } from './river'
 import { overlapsKeepClear, keepClearVersion } from './keepclear'
-import { biomeWeightsAt, dominantBiome, emberPlateAt } from './biomes'
+import { biomeWeightsAt, dominantBiome, emberPlateSitedAt } from './biomes'
 
 const SEED = 9137
 
@@ -311,7 +311,7 @@ function cellSites(ix, iz) {
       const w = biomeWeightsAt(x, z)
       if (FLAT_IN_CELLS[kind]) { x = snap(x); z = snap(z) }
       if (!siteIsClear(kind, x, z)) continue
-      if ((kind === 'well' || kind === 'grotto') && w.emberfrost > 0.3 && emberPlateAt(x, z) < 0.85) continue
+      if ((kind === 'well' || kind === 'grotto') && w.emberfrost > 0.3 && emberPlateSitedAt(x, z) < 0.85) continue
       const site = buildSite(kind, x, z, ix, iz, attempt)
       if (site) sites.push(site)
     }
