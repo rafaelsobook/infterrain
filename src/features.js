@@ -3,6 +3,7 @@ import { hash, smoothstep } from './noise'
 import { biomeWeightsAt, emberPlateAt } from './biomes'
 import { WATER_LEVEL, roadDistance, inRiverChannel, lavaLevelAt, SPAWN_X, SPAWN_Z } from './world'
 import { inSiteFootprint, sitesInChunk, siteGridStep } from './sites'
+import { inCragFootprint } from './cragplace'
 import { drawnHeight } from './ground'
 import { Colliders } from './colliders'
 import { propMaterial } from './materials'
@@ -274,6 +275,7 @@ export function createWorldFeatures(scene, terrainMat, options = {}) {
         if (roadDistance(x, z) < (spec.big ? 45 : 12)) continue
         if (inRiverChannel(x, z, spec.big ? 30 : 6)) continue
         if (inSiteFootprint(x, z, spec.big ? 40 : 5)) continue
+        if (inCragFootprint(x, z, spec.big ? 12 : 2)) continue
         const g = drawnHeight(x, z, step)
         if (g < WATER_LEVEL + 0.4) continue
         if (spec.plate) {

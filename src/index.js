@@ -12,6 +12,7 @@ import { stashSpots } from './builders'
 import { realmAt } from './realms'
 import { createRealmProps } from './realmprops'
 import { createRealmSky } from './realmsky'
+import { createCrags, setCragAvoid, setCragsEnabled, cragsNear } from './crags'
 
 // Progress tracing, OFF by default. These were bring-up diagnostics - useful
 // while proving the module works in a new host, pure noise in that host's
@@ -66,6 +67,12 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
   // the host's own fixed sites, kept clear of biomes and special places -
   // has to be in place before the first terrain height is ever computed
   if (options.keepClear !== undefined) setKeepClear(options.keepClear)
+  // the crags (crags.js): on unless options.crags is false - set before the
+  // first chunk grows, since the forest and the grass keep out of them.
+  // options.cragAvoid: [{ x, z, r }] the host's own spots they keep out of
+  // (nothing else in the world changes for these, unlike keepClear)
+  setCragsEnabled(options.crags !== false)
+  setCragAvoid(options.cragAvoid ?? [])
 
   log('[infterrain] runPreloads: start')
   try {
@@ -174,6 +181,22 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
     }
   }
 
+  // the rock formations - mesas, buttes, arches, spires, canyons (crags.js).
+  // options.crags: false for none, or { textures: { rock, rockNormal, slab,
+  // slabNormal }, lodDistance }
+  let crags = null
+  if (options.crags !== false) {
+    try {
+      crags = createCrags(scene, {
+        viewRadius: options.viewRadius ?? 1,
+        physics: options.physics ?? true,
+        ...(options.crags === true || !options.crags ? {} : options.crags),
+      })
+    } catch (err) {
+      console.error('[infterrain] crags: FAILED', err)
+    }
+  }
+
   if (showStatsUI) {
     log('[infterrain] createStatsUI: start')
     try {
@@ -186,7 +209,7 @@ export async function createOpenWorld(scene, treePaths = DEFAULT_TREE_PATHS, fak
   }
 
   log('[infterrain] createOpenWorld: done')
-  return { chunks, mat, river, features: world, forest, realms, water }
+  return { chunks, mat, river, features: world, forest, realms, water, crags }
 }
 
 /**
@@ -238,6 +261,9 @@ export { createOpenWorldGrass } from './grass'
 // and how thick/far it grows - live, for a host's graphics settings
 export { createForestGrass, setForestGrass, getForestGrass } from './forestgrass'
 export { createMountainsInOpenWorld } from './mountains'
+// the rock formations: where they stand (pure, like listSites) and what keeps out of them
+export { cragsNear, inCragFootprint, setCragAvoid, setCragsEnabled, CRAG_CELL } from './cragplace'
+export { CRAG_KINDS } from './cragshape'
 export { createWorldFeatures } from './features'
 export { createCrystalNode } from './crystalnode'
 export {

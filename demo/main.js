@@ -48,6 +48,18 @@ hemi.intensity = 0.5
 // ?look=night - the vessel client's darkest hour (its dayNightSystem.js):
 // moonlight at half strength and blue, fog sunk toward NIGHT_FOG_COLOR and
 // thickened to 0.016
+// ?look=day - a clear midday: white sun, blue sky and haze (for judging rock and ground colour)
+if (LOOK === 'day') {
+  sun.intensity = 1.0
+  sun.diffuse = new Color3(1.0, 0.95, 0.86)
+  sun.direction = new Vector3(-0.55, -0.62, -0.4)
+  hemi.intensity = 0.6
+  hemi.diffuse = new Color3(0.75, 0.82, 0.95)
+  hemi.groundColor = new Color3(0.5, 0.53, 0.5)
+  scene.fogColor = new Color3(0.64, 0.74, 0.84)
+  scene.fogDensity = 0.0016
+  scene.clearColor = new Color4(0.56, 0.71, 0.88, 1)
+}
 if (LOOK === 'night') {
   sun.intensity = 0.55 * 0.5
   sun.diffuse = new Color3(0.75 * 0.55, 0.8 * 0.65, 0.55 * 1.0)

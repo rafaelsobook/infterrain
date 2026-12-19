@@ -7,6 +7,7 @@ import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms 
 import { setBushTexture, setTreeTexture } from './forest'
 import { REALM_GLSL, realmWeightsAt, inRealmFootprint } from './realms'
 import { createForestGrass } from './forestgrass'
+import { inCragFootprint } from './cragplace'
 
 const CHUNK_SIZE = 256
 
@@ -191,7 +192,7 @@ function spawnChunkGrass(masters, ox, oz, verts) {
       // this, grass grows on the bottom of the river
       if (inRiverChannel(wx, wz, 1)) continue
       // see forest.js - the same two rules
-      if (inSiteFootprint(wx, wz, 2)) continue
+      if (inSiteFootprint(wx, wz, 2) || inCragFootprint(wx, wz, 1)) continue
       const crowded = foliageSuppression(wx, wz, 'grass')
       if (crowded > 0 && hash(a, b, 5) < crowded) continue
       // sparser on the stony Heights and in the Graves, and none on a

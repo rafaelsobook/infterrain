@@ -3,6 +3,7 @@ import { terrainHeight, roadDistance, SPAWN_X, SPAWN_Z, WATER_LEVEL, inRiverChan
 import { sampleTerrainSurfaceHeight, syncTerrainLighting } from './terrain'
 import { inSiteFootprint } from './sites'
 import { FOG_UNIFORM_NAMES, FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, syncFogUniforms } from './fog'
+import { inCragFootprint } from './cragplace'
 
 // ── Landmarks scattered over the open world ───────────────────────────────
 //
@@ -383,6 +384,7 @@ function spawnChunkLandmarks(pools, counts, ox, oz, verts) {
       if (Math.hypot(wx - SPAWN_X, wz - SPAWN_Z) < 420 + radius) continue
       // a landmark standing on a well or a waterfall's pool would bury it
       if (inSiteFootprint(wx, wz, radius)) continue
+      if (inCragFootprint(wx, wz, radius)) continue
       const hRaw = terrainHeight(wx, wz)
       if (hRaw < WATER_LEVEL + 2) continue
 

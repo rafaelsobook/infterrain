@@ -65,6 +65,7 @@ registerPreload(scene => {
 
 // A texture that may not be there: whenReady(fn) calls fn(texture) once it
 // has loaded (at once if it already has), never if it fails
+export function loadOptionalTexture(scene, path) { return loadOptional(scene, path) }
 function loadOptional(scene, path) {
   const entry = { tex: null, ready: false, failed: false, waiters: [] }
   const tex = new Texture(path, scene, false, true, Texture.TRILINEAR_SAMPLINGMODE,

@@ -18,6 +18,7 @@ import { needleSheetUrl, NEEDLE_PHOTO } from './needles'
 import { isSurface } from './surface'
 import { realmWeightsAt, inRealmFootprint } from './realms'
 import { lianaGeo } from './realmflora'
+import { inCragFootprint } from './cragplace'
 
 // THE LEAF PHOTOS, per scene: one for the bushes, one for the trees' crowns.
 // setBushTexture / setTreeTexture may come before the forest is grown (kept
@@ -690,7 +691,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     if (rd < ROAD_CLEAR) return
     if (rd < ROAD_VERGE && hash(i, j, 105) > 0.3 + 0.7 * (rd - ROAD_CLEAR) / (ROAD_VERGE - ROAD_CLEAR)) return
     if (inRiverChannel(x, z, 4)) return
-    if (inSiteFootprint(x, z, 6)) return
+    if (inSiteFootprint(x, z, 6) || inCragFootprint(x, z, 4)) return
     if (giants.length && underGiant(x, z)) return
     // a realm's landmark keeps its own ground (realms.js)
     if (inRealmFootprint(x, z, 3)) return
@@ -737,7 +738,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
       const a = hash(i, j, 130) * Math.PI * 2
       const lx = x + Math.cos(a) * 4.2, lz = z + Math.sin(a) * 4.2
       const lg = ground(lx, lz)
-      if (lg.slope > 0.3 || inSiteFootprint(lx, lz, 5)) return
+      if (lg.slope > 0.3 || inSiteFootprint(lx, lz, 5) || inCragFootprint(lx, lz, 3)) return
       if (u > 0.975) {
         const lv = Math.floor(hash(i, j, 131) * 3) % 3
         const L = kinds.log[lv].info
@@ -761,7 +762,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     if (clearingAt(x, z) > 0.2) return
     if (foliageSuppression(x, z, 'tree') > 0.4) return
     if (roadDistance(x, z) < ROAD_CLEAR + 4) return
-    if (inRiverChannel(x, z, 6) || inSiteFootprint(x, z, 8)) return
+    if (inRiverChannel(x, z, 6) || inSiteFootprint(x, z, 8) || inCragFootprint(x, z, 6)) return
     const { g, slope } = ground(x, z)
     if (g < WATER_LEVEL + 2 || slope > 0.35) return
     const yaw = hash(i, j, 141) * Math.PI * 2
@@ -789,7 +790,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
     const { g, slope } = ground(x, z)
     if (g < WATER_LEVEL + 1 || slope > 0.55) return
     if (roadDistance(x, z) < ROAD_CLEAR - 1) return
-    if (inRiverChannel(x, z, 3) || inSiteFootprint(x, z, 4)) return
+    if (inRiverChannel(x, z, 3) || inSiteFootprint(x, z, 4) || inCragFootprint(x, z, 2)) return
     const v = Math.floor(hash(i, j, 204) * KINDS.bush.variants) % KINDS.bush.variants
     record(out, 'bush', v, x, g - 0.15, z, hash(i, j, 205) * Math.PI * 2, 0.75 + hash(i, j, 206) * 0.6, null)
   }
@@ -823,7 +824,7 @@ export async function createForest(scene, treePaths = DEFAULT_TREE_PATHS, fakeTr
         if (keepClearFactor(x, z) < 0.6) continue
         if (foliageSuppression(x, z, 'tree') > 0.4) continue
         if (roadDistance(x, z) < ROAD_CLEAR + 2) continue
-        if (inRiverChannel(x, z, 5) || inSiteFootprint(x, z, 8)) continue
+        if (inRiverChannel(x, z, 5) || inSiteFootprint(x, z, 8) || inCragFootprint(x, z, 6)) continue
         if (giants.length && underGiant(x, z)) continue
         if (others.some(r => (r.x - x) ** 2 + (r.z - z) ** 2 < sp2)) continue
         const { g, slope } = ground(x, z)

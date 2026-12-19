@@ -12,6 +12,7 @@ import { Batch } from './forest'
 import { Geo } from './geo'
 import * as F from './realmflora'
 import { bloomMaterial, disposeBloomSheets, sheetClumpGeo, giantSheetFlowerGeo, sideBloom, BloomGeo } from './bloomsheet'
+import { inCragFootprint } from './cragplace'
 
 // ── The realms' props ───────────────────────────────────────────────────────
 //
@@ -388,6 +389,7 @@ export function createRealmProps(scene, options = {}) {
           if (!spec.hover) {
             if (inRiverChannel(x, z, 3)) continue
             if (inSiteFootprint(x, z, spec.cell > 30 ? 10 : 3)) continue
+            if (inCragFootprint(x, z, spec.cell > 30 ? 8 : 2)) continue
             if (keepClearFactor(x, z) < 0.55) continue
             if (inRealmFootprint(x, z, 1.5)) continue
             if (strangeSum(biomeWeightsAt(x, z)) > 0.35) continue

@@ -8,6 +8,7 @@ import { inSiteFootprint } from './sites'
 import { REALM_GLSL, realmWeightsAt, inRealmFootprint } from './realms'
 import { FOG_UNIFORMS_GLSL, FOG_FACTOR_GLSL, FOG_UNIFORM_NAMES } from './fog'
 import { trackMaterial } from './materials'
+import { inCragFootprint } from './cragplace'
 
 // ── The forest's grass ──────────────────────────────────────────────────────
 //
@@ -458,6 +459,7 @@ export async function createForestGrass(scene, options = {}) {
         const nearRiver = inRiverChannel(bx, bz, 1 + BLOCK_R)
         const nearSite = inSiteFootprint(bx, bz, 2 + BLOCK_R)
         const nearMark = inRealmFootprint(bx, bz, 1 + BLOCK_R)
+        const nearCrag = inCragFootprint(bx, bz, 1.5 + BLOCK_R)
         for (let j = 0; j < per; j++) {
           for (let i = 0; i < per; i++) {
             const gi = (ci * nb + bi) * per + i, gj = (cj * nb + bj) * per + j
@@ -473,6 +475,7 @@ export async function createForestGrass(scene, options = {}) {
             if (nearRiver && inRiverChannel(x, z, 1)) continue
             if (nearSite && inSiteFootprint(x, z, 2)) continue
             if (nearMark && inRealmFootprint(x, z, 1)) continue
+            if (nearCrag && inCragFootprint(x, z, 0.8)) continue
             if (crowded > 0 && hash(gi, gj, SEED + 6) < crowded) continue
             if (thin > 0 && hash(gi, gj, SEED + 7) < thin) continue
             const gy = drawnHeight(x, z, step)

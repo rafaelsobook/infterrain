@@ -771,6 +771,13 @@ export function setTerrainNormalMaps(opts) {
 }
 export function getTerrainNormalMaps() { return { ...normalState } }
 
+/** Another material reading the same bump uniforms (the crags' rock) - it follows setTerrainNormalMaps too. */
+export function registerBumpMaterial(mat) {
+  terrainMats.add(mat)
+  applyNormalState(mat)
+  mat.onDisposeObservable.add(() => terrainMats.delete(mat))
+}
+
 function createMaterial(scene) {
   const mat = new ShaderMaterial('terrainMat', scene, {
     vertexSource:   VERT,
