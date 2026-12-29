@@ -331,6 +331,18 @@ ${REALM_GLSL}
     // strange lands paint over it below, wherever they lie)
     vec3 realmGlow = vec3(0.0);
     vec3 alienPal = vec3(1.0);
+    float rH = 1.0 - clamp(rV + rG + rR + rY + rA, 0.0, 1.0);
+    if (rH > 0.002) {
+      // the Heartlands: living meadow. The photo alone is dry straw, one brown
+      // from hill to hill - so green where the ground holds water (hollows,
+      // banks, the noise's own wet patches), gold where it dries out, turning
+      // from one to the other over tens of metres and never in a pattern
+      float lie = vnoise(vPos.xz * 0.009 + 21.0) * 0.55 + vnoise(vPos.xz * 0.037 + 2.0) * 0.3 + vnoise(vPos.xz * 0.16) * 0.15;
+      float bank = 1.0 - smoothstep(1.0, 12.0, abs(vPos.y - vBiome2.z));
+      float lush = smoothstep(0.28, 0.62, lie + bank * 0.25 + (N.y - 0.95) * 1.2);
+      vec3 meadow = cGrass * mix(vec3(1.05, 1.03, 0.76), vec3(0.76, 1.02, 0.62), lush) + vec3(0.0, 0.010, 0.0) * lush;
+      cGrass = mix(cGrass, meadow, rH);
+    }
     if (rV > 0.002) {
       // the Vinewood Tangle: lusher and darker, deep undergrowth in patches,
       // and up close ivy - tendrils and leaves - creeping over it all
